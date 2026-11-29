@@ -87,11 +87,39 @@ fn device_name() -> String {
 /// «Поделиться» на ПК: показать файл в Проводнике
 #[tauri::command]
 fn reveal(path: String) -> Result<(), String> {
-    std::process::Command::new("explorer")
+    #[cfg(target_os = "windows")]
+    let child = std::process::Command::new("explorer")
         .arg(format!("/select,{}", path.replace('/', "\\")))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .spawn();
+    #[cfg(target_os = "linux")]
+    let child = std::process::Command::new("xdg-open")
+        .arg(std::path::Path::new(&path).parent().ok_or("нет папки")?)
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let child = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    child.map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct CatalogResponse {
+    status: u16,
+    data: String,
+}
+
+#[tauri::command]
+async fn catalog_get(url: String) -> Result<CatalogResponse, String> {
+    let url = url::Url::parse(&url).map_err(|e| e.to_string())?;
+    if url.scheme() != "https" || url.host_str() != Some("audset.net") || url.port_or_known_default() != Some(443) {
+        return Err("неизвестный каталог".into());
+    }
+    let response = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(20))
+        .build().map_err(|e| e.to_string())?
+        .get(url).send().await.map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    let data = response.text().await.map_err(|e| e.to_string())?;
+    Ok(CatalogResponse { status, data })
 }
 
 /// Подписи пунктов в трее — на языке интерфейса (его знает только страница)
@@ -177,6 +205,7 @@ fn main() {
             device_id,
             device_name,
             reveal,
+            catalog_get,
             tray_labels,
             fs::fs_write,
             fs::fs_read,

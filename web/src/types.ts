@@ -8,6 +8,7 @@ export type TrackStatus =
 export interface Track {
   id: string
   title: string
+  catalogSource?: string // id трека во внешнем каталоге
   artist: string
   album: string
   year?: number

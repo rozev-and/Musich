@@ -1,0 +1,75 @@
+name: Desktop installers
+
+on:
+  push:
+    tags: ['desktop-*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release to attach installers to
+        required: true
+        default: '1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+      - name: JavaScript dependencies
+        run: |
+          npm ci --prefix web --no-audit --no-fund
+          npm ci --prefix desktop --no-audit --no-fund
+      - name: Build desktop application
+        working-directory: desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npm run build -- --bundles ${{ matrix.bundles }}
+      - name: Prepare installers and checksums
+        shell: bash
+        run: |
+          mkdir -p out
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp desktop/src-tauri/target/release/bundle/nsis/*-setup.exe out/MUSICH-Windows-x64-Setup.exe
+          else
+            cp desktop/src-tauri/target/release/bundle/deb/*.deb out/MUSICH-Linux-amd64.deb
+            cp desktop/src-tauri/target/release/bundle/appimage/*.AppImage out/MUSICH-Linux-x86_64.AppImage
+          fi
+          cd out
+          sha256sum MUSICH-* > "SHA256SUMS-$RUNNER_OS.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MUSICH-${{ runner.os }}
+          path: out/*
+          if-no-files-found: error
+      - name: Attach to existing release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: |
+          release_tag="${REQUESTED_TAG:-${GITHUB_REF_NAME#desktop-}}"
+          gh release view "$release_tag"
+          gh release upload "$release_tag" out/* --clobber

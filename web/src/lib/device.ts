@@ -84,6 +84,7 @@ export async function deviceName(): Promise<string> {
 // ---------- скачанные файлы ----------
 
 export interface LocalFile {
+  catalogSource?: string
   file: string // путь трека внутри папки приложения (у перенесённого — откуда имя файла)
   uri?: string // перенесён из папки приложения: file:// в «Музыка/MUSICH» или content:// в своей папке
   at?: StoreAt // где лежит сейчас; нет — в папке приложения
@@ -210,7 +211,7 @@ export async function downloadTrack(t: ServerTrack, url: string, coverUrl: strin
     // без обложки трек всё равно играет — её ошибка не мешает
     await Filesystem.downloadFile({ readTimeout: 60_000, connectTimeout: 15_000, url: coverUrl, path: cover, directory: DIR, recursive: true }).catch(() => (cover = undefined))
   }
-  local = { ...local, [t.id]: { file, cover, size: t.size, hash: t.hash ?? t.id } }
+  local = { ...local, [t.id]: { file, cover, catalogSource: old?.catalogSource, size: t.size, hash: t.hash ?? t.id } }
   writeJson(LOCAL_KEY, local)
   uriCache.delete(file)
   if (cover) uriCache.delete(cover)
@@ -292,20 +293,36 @@ export async function cacheImage(key: string, url: string) {
 }
 
 /** Скачанный трек без своей обложки (скачан до того или подхвачен после переустановки) — докачать её */
-export async function fetchTrackCover(id: string, url: string): Promise<boolean> {
-  const f = local[id]
-  if (!f || f.cover) return false
-  await ensureDir(`${ROOT}/Covers`)
-  const cover = `${ROOT}/Covers/${id}`
+const fetchingTrackCovers = new Set<string>()
+export async function fetchTrackCover(id: string, url: string, source?: string): Promise<boolean> {
+  const file = local[id] ?? outboxItem(id)
+  if (!file || file.cover || fetchingTrackCovers.has(id)) return false
+  fetchingTrackCovers.add(id)
+  const cover = `${ROOT}/Covers/${id.replace(':', '-')}`
+  const part = cover + '.part'
   try {
-    await Filesystem.downloadFile({ readTimeout: 60_000, connectTimeout: 15_000, url, path: cover, directory: DIR, recursive: true })
+    await ensureDir(`${ROOT}/Covers`)
+    await Filesystem.downloadFile({ readTimeout: 20000, connectTimeout: 10000, url, path: part, directory: DIR, recursive: true })
+    const current = local[id] ?? outboxItem(id)
+    if (!current || current.cover) {
+      await Filesystem.deleteFile({ path: part, directory: DIR }).catch(() => {})
+      return false
+    }
+    await Filesystem.rename({ from: part, to: cover, directory: DIR, toDirectory: DIR })
+    if (local[id]) {
+      local = { ...local, [id]: { ...local[id], cover, catalogSource: local[id].catalogSource ?? source } }
+      writeJson(LOCAL_KEY, local)
+    } else {
+      saveOutbox(outbox().map(item => item.id === id ? { ...item, cover, catalogSource: item.catalogSource ?? source } : item))
+    }
+    await fileSrc(cover)
+    return true
   } catch {
+    await Filesystem.deleteFile({ path: part, directory: DIR }).catch(() => {})
     return false
+  } finally {
+    fetchingTrackCovers.delete(id)
   }
-  local = { ...local, [id]: { ...local[id], cover } }
-  writeJson(LOCAL_KEY, local)
-  await fileSrc(cover).catch(() => '')
-  return true
 }
 
 /**
@@ -366,6 +383,7 @@ export const usedBytes = () => Object.values(local).reduce((a, f) => a + f.size,
  * и сразу играет, а на сервер уходит при синхронизации. Пока не отправлен — у него свой id «up:…»
  */
 export interface OutboxItem {
+  catalogSource?: string
   id: string // 'up:…'
   name: string // исходное имя файла
   file: string // путь в папке приложения (у перенесённого — откуда имя)
@@ -385,6 +403,7 @@ export const outbox = () => readJson<OutboxItem[]>(OUTBOX_KEY, [])
 const saveOutbox = (list: OutboxItem[]) => writeJson(OUTBOX_KEY, list)
 export const isPending = (id: string) => id.startsWith('up:')
 const outboxItem = (id: string) => outbox().find((o) => o.id === id)
+export const catalogSource = (id: string) => local[id]?.catalogSource ?? outboxItem(id)?.catalogSource
 
 const AUDIO_EXT = /\.(mp3|flac|m4a|aac|ogg|oga|opus|wav|aiff?|wma|ape|wv)$/i
 export const looksLikeAudio = (name: string, mime = '') => mime.startsWith('audio/') || AUDIO_EXT.test(name)
@@ -407,13 +426,14 @@ async function writeBlob(path: string, blob: Blob) {
 }
 
 /** Теги и обложку читаем прямо на телефоне — трек сразу выглядит как надо; пустые берём из имени «Артист - Название» */
-async function readTags(blob: Blob, name: string) {
+async function readTags(blob: Blob, name: string, requireAudio = false) {
   const base = name.replace(/\.[^.]+$/, '').trim()
   const [fArtist, ...rest] = base.split(' - ')
   const fallback = { title: rest.length ? rest.join(' - ') : base, artist: rest.length ? fArtist : '', album: '', duration: 0, picture: undefined as Blob | undefined }
   try {
     const { parseBlob } = await import('music-metadata')
     const { common, format } = await parseBlob(blob, { duration: true })
+    if (requireAudio && !format.codec) throw new Error('Invalid audio file')
     const pic = common.picture?.[0]
     return {
       title: common.title?.trim() || fallback.title,
@@ -422,15 +442,16 @@ async function readTags(blob: Blob, name: string) {
       duration: Math.round(format.duration ?? 0),
       picture: pic ? new Blob([new Uint8Array(pic.data)], { type: pic.format }) : undefined,
     }
-  } catch {
+  } catch (error) {
+    if (requireAudio) throw error
     return fallback
   }
 }
 
 /** Файл уже лежит в папке приложения — читаем теги, сохраняем обложку и ставим в очередь */
-async function enqueue(id: string, path: string, name: string, size: number): Promise<OutboxItem> {
+async function enqueue(id: string, path: string, name: string, size: number, requireAudio = false, album = '', catalogSource?: string): Promise<OutboxItem> {
   const blob = await fetch(await fileSrc(path)).then((r) => r.blob())
-  const tags = await readTags(blob, name)
+  const tags = await readTags(blob, name, requireAudio)
   let cover: string | undefined
   if (tags.picture) {
     cover = `${ROOT}/Covers/${id.slice(3)}`
@@ -439,13 +460,14 @@ async function enqueue(id: string, path: string, name: string, size: number): Pr
   }
   const item: OutboxItem = {
     id,
+    catalogSource,
     name,
     file: path,
     cover,
     size,
     title: tags.title,
     artist: tags.artist,
-    album: tags.album || tags.title,
+    album: tags.album || album || tags.title,
     duration: tags.duration,
     addedAt: new Date().toISOString(),
   }
@@ -462,6 +484,31 @@ export async function addFileToOutbox(file: File): Promise<OutboxItem> {
   const path = `${ROOT}/Outbox/${id.slice(3)}.${extOfName(file.name)}`
   await writeBlob(path, file)
   return enqueue(id, path, file.name, file.size)
+}
+
+/** Прямая ссылка каталога: скачиваем в ту же библиотеку, что и добавленные на телефоне файлы. */
+export async function addCatalogTrack(url: string, artist: string, title: string, album = '', onProgress: (value: number) => void = () => {}, coverUrl?: string): Promise<OutboxItem> {
+  if (!/^https:\/\/audset\.net\/api\/v1\/tracks\/\d+\/download$/.test(url)) throw new Error('Invalid download URL')
+  const id = newOutboxId()
+  const path = `${ROOT}/Outbox/${id.slice(3)}.mp3`
+  await ensureDir(`${ROOT}/Outbox`)
+  const listener = await Filesystem.addListener('progress', event => {
+    if (event.url === url && event.contentLength > 0) {
+      onProgress(Math.min(99, event.bytes / event.contentLength * 100))
+    }
+  })
+  try {
+    await Filesystem.downloadFile({ url, path, directory: DIR, progress: true, connectTimeout: 15000, readTimeout: 60000 })
+    const { size } = await Filesystem.stat({ path, directory: DIR })
+    const item = await enqueue(id, path, `${artist} - ${title}.mp3`, size, true, album, '/track/' + new URL(url).pathname.split('/')[4])
+    if (coverUrl && !item.cover) await fetchTrackCover(id, coverUrl)
+    return outboxItem(id) ?? item
+  } catch (error) {
+    await Filesystem.deleteFile({ path, directory: DIR }).catch(() => {})
+    throw error
+  } finally {
+    await listener.remove()
+  }
 }
 
 /** «Поделиться → MUSICH»: Android уже скопировал файл в кэш приложения — переносим к себе и чистим кэш */
@@ -514,6 +561,10 @@ export async function settleOutbox(item: OutboxItem, t: ServerTrack) {
     writeJson(LOCAL_KEY, local)
     await fileSrc(file)
     if (cover) await fileSrc(cover).catch(() => {})
+  }
+  if (item.catalogSource && local[t.id]) {
+    local = { ...local, [t.id]: { ...local[t.id], catalogSource: item.catalogSource } }
+    writeJson(LOCAL_KEY, local)
   }
   uriCache.delete(item.file)
   if (item.cover) uriCache.delete(item.cover)

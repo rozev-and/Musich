@@ -1,5 +1,10 @@
 # MUSICH для ПК
 
+В релизах доступны приложение для Windows x64 (`MUSICH-Windows-x64-Setup.exe`) и версии для Linux x64:
+`MUSICH-Linux-amd64.deb` для Ubuntu/Debian и `MUSICH-Linux-x86_64.AppImage`.
+AppImage нужно разрешить запуск (`chmod +x MUSICH-Linux-x86_64.AppImage`), затем открыть файл.
+Linux-сборка использует WebKitGTK 4.1; базовая система сборки — Ubuntu 22.04.
+
 Своё окно для Windows: копия музыки и библиотеки на ноутбуке, как у телефона. Играет без сети, а когда
 сервер доступен (дома или через домен), синхронизируется с ним: лайки, плейлисты, история, новые треки.
 
@@ -33,3 +38,8 @@ npm run icons      # значки из web/public/icons/icon.svg
 ```
 
 На GitHub установщик собирает `.github/workflows/release.yml` по тегу — `MUSICH-PC-Setup.exe`.
+
+`.github/workflows/desktop-installers.yml` собирает Windows и Linux из одного коммита и прикрепляет
+их к существующему релизу. Например, тег `desktop-1.0` запускает сборку для релиза `1.0`.
+При ручном запуске имя существующего релиза задаётся в `release_tag`.
+Для локальной сборки Linux нужны Rust и системные зависимости Tauri, затем `npm run build -- --bundles deb,appimage`.

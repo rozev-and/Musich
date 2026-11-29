@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { catalogTrackOnDevice, type CatalogEntry } from './lib/audset'
 import { livePosition, useBuffering, usePos, useProgress } from './lib/pos'
 import { prefetchAudio } from './lib/webcache'
 import { useShallow } from 'zustand/react/shallow'
@@ -262,7 +263,7 @@ interface State {
   phoneQueue: boolean // телефон: открыто окно очереди поверх большого плеера
   lyricsOpen: boolean // открыт текст песни (components/Lyrics.tsx)
   probing: boolean // телефон показал библиотеку из кэша и ещё ищет сервер — значок «не в сети» рано
-  searchOpen: boolean // телефон: открыто окно поиска
+  searchOpen: boolean | 'catalog' // телефон: открыто окно поиска
   trackInfoId: string | null
   playing: boolean
   position: number
@@ -387,7 +388,7 @@ interface State {
   setFullPlayer: (v: boolean) => void
   setPhoneQueue: (v: boolean) => void
   setLyricsOpen: (v: boolean) => void
-  setSearchOpen: (v: boolean) => void
+  setSearchOpen: (v: boolean | 'catalog') => void
   showTrackInfo: (id: string | null) => void
   seek: (sec: number) => void
   setVolume: (v: number) => void
@@ -426,6 +427,9 @@ interface State {
   freeUpSpace: (ids: string[]) => Promise<void> // убрать с телефона пачкой (на сервере остаётся, само больше не качается)
   deleteEverywhere: (id: string) => Promise<void>
   setUploadOpen: (v: boolean) => void
+  catalogAlbumDownload: { id: string; done: number; total: number } | null
+  importCatalogAlbum: (artist: Pick<CatalogEntry, 'title'>, album: import('./lib/audset').CatalogEntry) => Promise<void>
+  importCatalogTrack: (entry: CatalogEntry, album?: string) => Promise<void>
   uploadFiles: (files: File[]) => Promise<void>
   forgetDevice: (id: string) => Promise<void>
   syncNow: () => void
@@ -709,6 +713,7 @@ const MB = 1024 * 1024
 
 const toTrack = (s: ServerTrack): Track => ({
   id: s.id,
+  catalogSource: dev?.catalogSource(s.id),
   title: s.title,
   artist: s.artist,
   album: s.album,
@@ -767,6 +772,7 @@ const toDevice = (d: ServerDevice): Device => {
 // Трек, добавленный на телефоне и ещё не отправленный: в библиотеке сразу, со статусом «отправляется»
 const outboxTrack = (o: import('./lib/device-api').OutboxItem): Track => ({
   id: o.id,
+  catalogSource: o.catalogSource,
   title: o.title,
   artist: o.artist || t('dev.unknownArtist'),
   album: o.album,
@@ -1328,6 +1334,34 @@ export const useStore = create<State>((set, get) => {
     const add = dev.outbox().filter((o) => !have.has(o.id)).map(outboxTrack)
     if (add.length) set({ tracks: [...add, ...get().tracks].sort(newestFirst) })
     refold()
+    void restoreCatalogCovers()
+  }
+
+  let restoringCatalogCovers = false
+  const restoreCatalogCovers = async () => {
+    if (!dev || restoringCatalogCovers) return
+    restoringCatalogCovers = true
+    try {
+      const candidates = get().tracks.filter(track => (dev!.isLocal(track.id) || isPendingId(track.id)) && !dev!.localCover(track.id) && (
+        track.catalogSource || isPendingId(track.id) && track.file === `${track.artist} - ${track.title}.mp3`
+      ))
+      if (!candidates.length) return
+      const { trackArtwork } = await import('./lib/audset')
+      for (const track of candidates) {
+        try {
+          const entry = await trackArtwork(track)
+          if (entry?.image && await dev.fetchTrackCover(track.id, entry.image, entry.id)) {
+            set({ tracks: get().tracks.map(item => item.id === track.id
+              ? { ...item, catalogSource: entry.id, cover: dev?.localCover(item.id) }
+              : item) })
+          }
+        } catch {
+          // Следующий запуск снова попробует получить недоступную обложку.
+        }
+      }
+    } finally {
+      restoringCatalogCovers = false
+    }
   }
 
   // Добавить на телефон («Добавить музыку», «Поделиться»): файл — в папку приложения, трек — сразу в библиотеку,
@@ -1348,6 +1382,21 @@ export const useStore = create<State>((set, get) => {
     get().toast(get().standalone ? t('dev.addedSolo', { n: added }) : get().conn === 'online' ? t('dev.addedSending', { n: added }) : t('dev.addedLater', { n: added }), 'ok')
     updateSyncInfo()
     scheduleSync()
+  }
+
+  const downloadCatalogEntry = async (entry: CatalogEntry, album = '') => {
+    const key = 'catalog:' + entry.id
+    useProgress.setState({ [key]: 0 })
+    try {
+      const { downloadLink } = await import('./lib/audset')
+      const url = await downloadLink(entry.id)
+      if (!url) throw new Error(t('catalog.noDownload'))
+      const d = await loadDevice()
+      return await d.addCatalogTrack(url, entry.artist ?? '', entry.title, album,
+        value => useProgress.setState({ [key]: value }), entry.image)
+    } finally {
+      useProgress.setState({ [key]: undefined })
+    }
   }
 
   // Опрос раз в 4 секунды: кладём в стор, только если что-то правда поменялось — иначе экран перерисовывается зря
@@ -2287,7 +2336,9 @@ export const useStore = create<State>((set, get) => {
             else if (s.selected.length) set({ selected: [] })
             else if (s.lyricsOpen) set({ lyricsOpen: false })
             else if (s.phoneQueue) set({ phoneQueue: false })
-            else if (s.searchOpen) set({ searchOpen: false })
+            else if (s.searchOpen) {
+              if (window.dispatchEvent(new Event('musich-search-back', { cancelable: true }))) set({ searchOpen: false })
+            }
             else if (s.uploadOpen) set({ uploadOpen: false })
             else if (s.fullPlayer) set({ fullPlayer: false })
             else if (navStack.length) {
@@ -3205,6 +3256,38 @@ export const useStore = create<State>((set, get) => {
     setUploadOpen: (uploadOpen) => {
       if (uploadOpen && readOnly()) return
       set({ uploadOpen })
+    },
+    catalogAlbumDownload: null,
+    importCatalogAlbum: async (artist, album) => {
+      if (isHost || readOnly() || get().catalogAlbumDownload || Object.entries(useProgress.getState()).some(([key, value]) => key.startsWith('catalog:') && value !== undefined)) return
+      set({ catalogAlbumDownload: { id: album.id, done: 0, total: 0 } })
+      let downloaded = 0
+      try {
+        const { albumTracks } = await import('./lib/audset')
+        const entries = await albumTracks(artist, album)
+        const pending = entries.filter(entry => !catalogTrackOnDevice(entry, get().tracks))
+        downloaded = entries.length - pending.length
+        set({ catalogAlbumDownload: { id: album.id, done: downloaded, total: entries.length } })
+        await addToPhone(pending.map((entry, index) => async () => {
+          try {
+            const item = await downloadCatalogEntry({ ...entry, artist: entry.artist || artist.title }, album.title)
+            downloaded++
+            return item
+          } finally {
+            set({ catalogAlbumDownload: { id: album.id, done: entries.length - pending.length + index + 1, total: entries.length } })
+          }
+        }))
+        get().toast(t('catalog.albumFinished', { n: downloaded, total: entries.length }), downloaded === entries.length ? 'ok' : 'error')
+      } catch (error) {
+        get().toast(errorText(error), 'error')
+      } finally {
+        set({ catalogAlbumDownload: null })
+      }
+    },
+    importCatalogTrack: async (entry, album) => {
+      if (isHost || readOnly() || get().catalogAlbumDownload || catalogTrackOnDevice(entry, get().tracks) ||
+        useProgress.getState()['catalog:' + entry.id] !== undefined) return
+      await addToPhone([() => downloadCatalogEntry(entry, album)])
     },
     // Файлы уходят на сервер по одному; пока идут — видны в «Приходит сейчас» на странице «Сервер»
     uploadFiles: async (files) => {

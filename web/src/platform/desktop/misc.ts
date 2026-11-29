@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { PluginListenerHandle } from './core'
-import { uriToPath } from './core'
+import { desktopPlatform, uriToPath } from './core'
 
 /**
  * Остальные плагины Capacitor на ПК (web/vite.config.ts → --mode desktop):
@@ -32,7 +32,7 @@ export const Network = {
 /** Имя ПК — имя компьютера в Windows; номер — свой у установки, лежит в папке приложения */
 export const Device = {
   getId: () => invoke<string>('device_id').then((identifier) => ({ identifier })),
-  getInfo: () => invoke<string>('device_name').then((model) => ({ manufacturer: '', model, platform: 'windows', operatingSystem: 'windows' })),
+  getInfo: () => invoke<string>('device_name').then((model) => ({ manufacturer: '', model, platform: desktopPlatform, operatingSystem: desktopPlatform })),
 }
 
 export const App = {

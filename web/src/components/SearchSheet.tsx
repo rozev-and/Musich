@@ -2,11 +2,13 @@ import { ArrowLeft, Search, X } from 'lucide-react'
 import { groupByArtist } from '../lib/artists'
 import { albumCover, artistImage } from '../lib/covers'
 import { t as tx, tn } from '../i18n'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { usePick, useStore } from '../store'
 import { matcher } from '../views/Library'
 import { TrackRow } from './TrackRow'
 import { Cover, IconBtn } from './ui'
+
+const OnlineCatalog = import.meta.env.MODE === 'device' ? lazy(() => import('./OnlineCatalog')) : null
 
 /**
  * Поиск на телефоне — отдельным окном на весь экран: поле сверху, «Назад» слева; ниже — найденные артисты,
@@ -15,10 +17,11 @@ import { Cover, IconBtn } from './ui'
 export function SearchSheet() {
   const open = useStore((s) => s.searchOpen)
   // своё поле, не общий поиск библиотеки: закрыл окно — список «Треков» не остаётся отфильтрованным
-  return open ? <SearchBody /> : null
+  return open ? <SearchBody startOnline={open === 'catalog'} /> : null
 }
 
-function SearchBody() {
+function SearchBody({ startOnline }: { startOnline: boolean }) {
+  const [online, setOnline] = useState(startOnline)
   const { setSearchOpen, tracks, covers, openScope } = usePick('setSearchOpen', 'tracks', 'covers', 'openScope')
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
@@ -31,6 +34,11 @@ function SearchBody() {
     openScope({ type, value })
   }
 
+  if (online && OnlineCatalog) return (
+    <Suspense fallback={<div className="page-layer fixed inset-0 z-50 grid place-items-center">{tx('catalog.loading')}</div>}>
+      <OnlineCatalog initialQuery={query} close={() => startOnline ? setSearchOpen(false) : setOnline(false)} />
+    </Suspense>
+  )
   return (
     <div className="rise page-layer fixed inset-0 z-50 flex flex-col" style={{ paddingTop: 'var(--safe-top)', paddingBottom: 'var(--safe-bottom)' }}>
       <div className="flex shrink-0 items-center gap-2 p-3">
@@ -56,6 +64,7 @@ function SearchBody() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+        {OnlineCatalog && <button className="mx-4 mb-3 rounded-full bg-card-3 px-4 py-2 text-sm" onClick={() => setOnline(true)}>{tx('catalog.online')}</button>}
         {!q && <div className="px-6 pt-10 text-center text-sm text-muted">{tx('search.hint')}</div>}
         {q && !found.length && !artists.length && !albums.length && <div className="px-6 pt-10 text-center text-sm text-muted">{tx('search.nothing')}</div>}
 

@@ -19,6 +19,7 @@ export declare const saveDeviceId: (id: string | null) => void;
 export declare function hardwareId(): Promise<string | undefined>;
 export declare function deviceName(): Promise<string>;
 export interface LocalFile {
+    catalogSource?: string;
     file: string;
     uri?: string;
     at?: StoreAt;
@@ -40,7 +41,7 @@ export declare function shareTrack(id: string, fileName: string, text: string, r
 export declare const hasImage: (key: string) => boolean;
 export declare const localImage: (key: string) => string | undefined;
 export declare function cacheImage(key: string, url: string): Promise<void>;
-export declare function fetchTrackCover(id: string, url: string): Promise<boolean>;
+export declare function fetchTrackCover(id: string, url: string, source?: string): Promise<boolean>;
 export declare function verifyLocal(): Promise<{
     checked: number;
     broken: number;
@@ -48,6 +49,7 @@ export declare function verifyLocal(): Promise<{
 export declare function removeLocal(id: string, onlyHere: boolean): Promise<void>;
 export declare const usedBytes: () => number;
 export interface OutboxItem {
+    catalogSource?: string;
     id: string;
     name: string;
     file: string;
@@ -63,8 +65,10 @@ export interface OutboxItem {
 }
 export declare const outbox: () => OutboxItem[];
 export declare const isPending: (id: string) => boolean;
+export declare const catalogSource: (id: string) => string | undefined;
 export declare const looksLikeAudio: (name: string, mime?: string) => boolean;
 export declare function addFileToOutbox(file: File): Promise<OutboxItem>;
+export declare function addCatalogTrack(url: string, artist: string, title: string, album?: string, onProgress?: (value: number) => void, coverUrl?: string): Promise<OutboxItem>;
 export declare function addSharedToOutbox(absPath: string, name: string): Promise<OutboxItem>;
 export declare function outboxFile(item: OutboxItem): Promise<File>;
 export declare function settleOutbox(item: OutboxItem, t: ServerTrack): Promise<void>;

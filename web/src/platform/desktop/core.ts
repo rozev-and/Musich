@@ -1,4 +1,4 @@
-import { convertFileSrc } from '@tauri-apps/api/core'
+import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { plugins } from './plugins'
 
 /**
@@ -9,6 +9,14 @@ import { plugins } from './plugins'
 
 export type PluginListenerHandle = { remove: () => Promise<void> }
 
+export const desktopPlatform = /Windows/i.test(navigator.userAgent) ? 'windows' : /Macintosh/i.test(navigator.userAgent) ? 'macos' : 'linux'
+
+/** Запрос каталога через Rust, без ограничений CORS браузера. */
+export const CapacitorHttp = {
+  get: (o: { url: string; responseType?: string; connectTimeout?: number; readTimeout?: number }) =>
+    invoke<{ status: number; data: string }>('catalog_get', { url: o.url }),
+}
+
 /** «file:///C:/Users/…/a%20b.mp3» → «C:/Users/…/a b.mp3» */
 export function uriToPath(uri: string): string {
   if (!uri.startsWith('file:')) return uri
@@ -18,7 +26,7 @@ export function uriToPath(uri: string): string {
 
 export const Capacitor = {
   isNativePlatform: () => true,
-  getPlatform: () => 'windows',
+  getPlatform: () => desktopPlatform,
   convertFileSrc: (uri: string) => (uri.startsWith('file:') || /^[A-Za-z]:[\\/]/.test(uri) ? convertFileSrc(uriToPath(uri)) : uri),
 }
 

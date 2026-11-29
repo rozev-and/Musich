@@ -1,4 +1,4 @@
-import { Dices, Disc3, Heart, History, Laptop, MicVocal, Monitor, Moon, Pause, Play, RefreshCw, Server as ServerIcon, Smartphone, Volume2, VolumeX } from 'lucide-react'
+import { Dices, Disc3, Heart, History, Laptop, MicVocal, Monitor, Moon, Pause, Play, RefreshCw, Search, Server as ServerIcon, Smartphone, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useState, useRef } from 'react'
 import { groupByArtist } from '../lib/artists'
 import { trackCover } from '../lib/covers'
@@ -22,6 +22,11 @@ export function Home() {
     return (
       <div className="grid grid-cols-2 gap-3">
         <ScanBanner className="col-span-2" />
+        {import.meta.env.MODE === 'device' && (
+          <button onClick={() => useStore.getState().setSearchOpen('catalog')} className="widget col-span-2 flex items-center gap-3 px-4 py-3 text-start">
+            <Search size={19} /> {tx('catalog.online')}
+          </button>
+        )}
         <Sections />
         <RemoteLists />
         <Counter />

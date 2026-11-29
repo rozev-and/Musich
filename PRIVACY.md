@@ -6,7 +6,7 @@
 
 MUSICH не собирает данные о тебе: нет аналитики, рекламы и трекеров. Автор MUSICH не получает ни твою музыку, ни твои данные — у него нет к ним доступа.
 
-Политика действует с 28 ноября 2026 года для сервера MUSICH, приложений для Android и ПК и веб-интерфейса.
+Политика действует с 29 ноября 2026 года для сервера MUSICH, приложений для Android и ПК и веб-интерфейса.
 
 ### Кто отвечает за данные
 
@@ -31,6 +31,7 @@ MUSICH — программа, которую каждый ставит себе
 - Интеграции (Spotify, YouTube Music, VK и другие) — сервер от твоего имени забирает списки треков. Ключи и токены хранятся на твоём сервере.
 - Telegram — сервер входит в твой аккаунт как ещё одно устройство и хранит этот вход у себя. Он нужен только чтобы забрать музыку из профиля; «Отключить» завершает его и в Telegram.
 - Скробблинг (Last.fm, ListenBrainz) — сервер отправляет туда, что и когда ты слушал.
+- При поиске артиста в интернете телефон передаёт запрос в Audset. При скачивании телефон обращается к сайту, на котором находится файл.
 - Картинка по ссылке загружается с сайта, который ты указал.
 - Раз в сутки сервер спрашивает у GitHub номер последней версии MUSICH. О тебе и сервере ничего не передаётся; проверку можно выключить.
 - «Поддержать» открывает страницу доната в браузере. MUSICH туда ничего не передаёт.
@@ -68,7 +69,7 @@ MUSICH не рассчитан специально на детей и не со
 
 MUSICH collects nothing about you: no analytics, ads or trackers. The author of MUSICH gets neither your music nor your data and has no access to them.
 
-This policy applies from 28 November 2026 to the MUSICH server, the Android and PC apps and the web interface.
+This policy applies from 29 November 2026 to the MUSICH server, the Android and PC apps and the web interface.
 
 ### Who is responsible for the data
 
@@ -93,6 +94,7 @@ Only what you turn on yourself:
 - Integrations (Spotify, YouTube Music, VK and others) — the server fetches your track lists on your behalf. Keys and tokens are stored on your server.
 - Telegram — the server signs in to your account as one more device and keeps that session. It is used only to fetch the music from your profile; “Disconnect” ends it in Telegram too.
 - Scrobbling (Last.fm, ListenBrainz) — the server sends what you listened to and when.
+- Online artist searches send your query to Audset. When you download music, your phone contacts the site that hosts the file.
 - A picture from a link is loaded from the site you entered.
 - Once a day the server asks GitHub for the latest MUSICH version number. Nothing about you or the server is sent; you can turn this off.
 - “Support” opens a donation page in your browser. MUSICH sends nothing there.
