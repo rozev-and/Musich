@@ -1,4 +1,4 @@
-import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Check, ChevronDown, Columns3, LayoutGrid, List, Search, X } from 'lucide-react'
+import { ArrowDownUp, ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Check, ChevronDown, Columns3, LayoutGrid, List, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { t as tx, type Key } from '../i18n'
 import { Modal } from './Dialogs'
@@ -93,7 +93,7 @@ export function useNarrow() {
 }
 
 /** Окно на телефоне: стрелка «назад» и название сверху, «Готово» снизу — как «Фильтры и порядок» на «Треках» */
-function PhoneSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function PhoneSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
     <Modal onClose={onClose}>
       <div className="mb-4 flex items-center gap-3">
@@ -157,8 +157,8 @@ export function SortPicker<K extends string>({ options, sort, onChange }: { opti
     return (
       <>
         <button onClick={() => setSheet(true)} aria-haspopup="dialog" aria-label={tx('sort.label')} className={cx(barBtn, 'shrink-0 px-3.5')}>
-          {/* одна иконка — по чему сортируем; направление — в окне. Иначе с вкладками «Альбомы | Мои» не влезает в строку */}
-          <Icon size={17} strokeWidth={1.8} className="shrink-0 text-ink-muted" />
+          {/* одна и та же иконка «сортировка» на всех вкладках — кнопки выглядят одинаково; по чему и в какую сторону — в окне */}
+          <ArrowDownUp size={17} strokeWidth={1.8} className="shrink-0 text-ink-muted" />
         </button>
         {sheet && (
           <PhoneSheet title={tx('sort.label')} onClose={() => setSheet(false)}>

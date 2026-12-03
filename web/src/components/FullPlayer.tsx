@@ -38,7 +38,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { artistsOf, hasArtist } from '../lib/artists'
 import { trackCover } from '../lib/covers'
@@ -159,6 +159,10 @@ export function FullPlayer() {
     return () => clearTimeout(id)
   }, [fullPlayer, shown])
 
+  // фон в цвет обложки — по настройке «Внешний вид → Фон плеера в цвет обложки»; хук до раннего выхода
+  const tintOn = useStore((s) => s.ui.coverTint)
+  const tint = useCoverTint(tintOn && cur ? trackCover(cur, covers) : undefined)
+
   if (!shown || !cur) return null
 
   const PlayIcon = playing ? Pause : Play
@@ -170,7 +174,10 @@ export function FullPlayer() {
     )
 
   return (
-    <div className={cx('full-player fixed inset-0 z-40 flex flex-col overflow-y-auto text-ink', leaving && 'full-player-out pointer-events-none')}>
+    <div
+      style={tint ? { backgroundColor: `color-mix(in srgb, ${tint} 38%, var(--page))` } : undefined}
+      className={cx('full-player fixed inset-0 z-40 flex flex-col overflow-y-auto text-ink', leaving && 'full-player-out pointer-events-none')}
+    >
       <div className="flex justify-end p-5">
         <IconBtn title={tx('player.collapse')} onClick={() => setFullPlayer(false)} className="h-11 w-11 bg-card-3">
           <ChevronDown size={20} />
@@ -409,13 +416,89 @@ function useCoverSwipe(go: { next?: () => void; prev?: () => void }) {
  * Телефон: плеер на весь экран. Фон — цвет обложки, подмешанный к фону темы (текст остаётся читаемым в любой теме);
  * сменился трек — цвет плавно перетекает
  */
+/**
+ * Свайп вниз — закрыть плеер. Только когда плеер прокручен к самому верху и палец идёт вниз больше, чем вбок
+ * (вбок — перелистывание обложки). Плеер едет за пальцем, под ним видно вкладку, с которой его открыли.
+ * Отпустил дальше пятой части экрана или резко — уезжает вниз и закрывается; иначе возвращается на место.
+ * Слушаем touch-события сами (не passive): иначе браузер забирает жест на прокрутку и «потянуть, чтобы обновить»
+ */
+function useSwipeDown(onClose: () => void) {
+  const box = useRef<HTMLDivElement>(null)
+  const [dy, setDy] = useState(0)
+  const [anim, setAnim] = useState(false) // плавно доехать до конца или вернуться; во время жеста — без задержки
+  const [gone, setGone] = useState(false) // закрыли жестом: плеер уже внизу, обычная анимация закрытия не нужна
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    let start: { x: number; y: number } | null = null
+    let mode: 'down' | 'other' | null = null
+    let last = { y: 0, t: 0 }
+    let v = 0
+    let cur = 0
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || el.scrollTop > 0) return
+      const t = e.touches[0]
+      start = { x: t.clientX, y: t.clientY }
+      mode = null
+      last = { y: t.clientY, t: e.timeStamp }
+      v = 0
+    }
+    const onMove = (e: TouchEvent) => {
+      if (!start) return
+      const t = e.touches[0]
+      const dx = t.clientX - start.x
+      const d = t.clientY - start.y
+      if (!mode && (Math.abs(dx) > 8 || Math.abs(d) > 8)) mode = d > 0 && d > Math.abs(dx) && el.scrollTop <= 0 ? 'down' : 'other'
+      if (mode !== 'down') return
+      e.preventDefault()
+      const dt = e.timeStamp - last.t
+      if (dt > 0) v = (t.clientY - last.y) / dt
+      last = { y: t.clientY, t: e.timeStamp }
+      cur = Math.max(0, d)
+      setAnim(false)
+      setDy(cur)
+    }
+    const onEnd = () => {
+      if (mode === 'down') {
+        setAnim(true)
+        if (cur > window.innerHeight / 5 || (cur > 40 && v > 0.5)) {
+          setGone(true)
+          setDy(window.innerHeight)
+          setTimeout(() => close.current(), 200)
+        } else setDy(0)
+      }
+      start = null
+      mode = null
+      cur = 0
+    }
+    el.addEventListener('touchstart', onStart, { passive: true })
+    el.addEventListener('touchmove', onMove, { passive: false })
+    el.addEventListener('touchend', onEnd)
+    el.addEventListener('touchcancel', onEnd)
+    return () => {
+      el.removeEventListener('touchstart', onStart)
+      el.removeEventListener('touchmove', onMove)
+      el.removeEventListener('touchend', onEnd)
+      el.removeEventListener('touchcancel', onEnd)
+    }
+  }, [])
+  const style: CSSProperties = dy || anim ? { transform: `translateY(${dy}px)`, transition: anim ? 'transform .2s cubic-bezier(.2,.8,.2,1)' : 'none' } : {}
+  return { box, style, gone }
+}
+
 function PhoneShell({ cur, leaving }: { cur: Track; leaving: boolean }) {
   const covers = useStore((s) => s.covers)
-  const tint = useCoverTint(trackCover(cur, covers))
+  const setFullPlayer = useStore((s) => s.setFullPlayer)
+  const tintOn = useStore((s) => s.ui.coverTint)
+  const tint = useCoverTint(tintOn ? trackCover(cur, covers) : undefined)
+  const swipe = useSwipeDown(() => setFullPlayer(false))
   return (
     <div
-      style={tint ? { backgroundColor: `color-mix(in srgb, ${tint} 38%, var(--page))` } : undefined}
-      className={cx('full-player fixed inset-0 z-40 flex flex-col overflow-y-auto text-ink', leaving && 'full-player-out pointer-events-none')}
+      ref={swipe.box}
+      style={{ ...(tint ? { backgroundColor: `color-mix(in srgb, ${tint} 38%, var(--page))` } : {}), ...swipe.style }}
+      className={cx('full-player fixed inset-0 z-40 flex flex-col overflow-y-auto text-ink', leaving && !swipe.gone && 'full-player-out', leaving && 'pointer-events-none')}
     >
       <PhonePlayer cur={cur} />
     </div>
@@ -1084,27 +1167,44 @@ function FullVolume() {
   )
 }
 
+const QUEUE_PAGE = 40
+
 function QueuePanel({ open, full }: { open: boolean; full?: boolean }) {
   const s = usePick('tracks', 'history', 'currentId', 'upNext', 'queueName')
   const index = useMemo(() => new Map(s.tracks.map((t) => [t.id, t])), [s.tracks])
   const byId = (id: string) => index.get(id)
-  const played = s.history.slice(-5).map(byId).filter((t) => !!t)
+  // телефон (окно очереди) — всё сыгранное; в плеере на ПК — последние 5
+  const played = (full ? s.history : s.history.slice(-5)).map(byId).filter((t) => !!t)
   const cur = byId(s.currentId ?? '')
   // в окне очереди на телефоне — весь список дальше, в плеере на ПК — ближайшие 12
-  const upIds = useStore(useShallow((st) => upcoming(st, full ? 1000 : 12)))
+  // без хвоста «по кругу»: пройденное и пропущенное не всплывает снова в конце «Дальше»
+  const upIds = useStore(useShallow((st) => upcoming(st, full ? 1000 : 12, false)))
   const next = upIds.map(byId).filter((t) => !!t)
   const manual = new Set(s.upNext)
   const nowRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
+  // телефон: рисуем «Дальше» порциями — сотни строк сразу тормозили смахивание и нажатие
+  const [limit, setLimit] = useState(QUEUE_PAGE)
+  const moreRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = moreRef.current
+    if (!full || !el || limit >= next.length) return
+    const io = new IntersectionObserver((e) => e[0].isIntersecting && setLimit((l) => l + QUEUE_PAGE), { root: boxRef.current, rootMargin: '600px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [full, limit, next.length])
 
   // «Сейчас играет» держим посередине: сверху сыгранное, снизу — что дальше. Крутим только саму панель
   // (scrollIntoView дёрнул бы и весь плеер) и только открытую
+  // Телефон: только при открытии окна. Нажали трек — список стоит на месте: пройденное просто сереет над ним,
+  // строки не сдвигаются (сыгранных становится больше ровно на столько, на сколько меньше «Дальше»)
+  const centerOn = full ? '' : s.currentId
   useEffect(() => {
     const box = boxRef.current
     const now = nowRef.current
     if (!open || !box || !now) return
     box.scrollTo({ top: now.offsetTop - box.clientHeight / 2 + now.clientHeight / 2, behavior: full ? 'auto' : 'smooth' })
-  }, [s.currentId, open])
+  }, [centerOn, open])
 
   // строки въезжают лесенкой: каждая чуть позже предыдущей
   let n = 0
@@ -1123,7 +1223,8 @@ function QueuePanel({ open, full }: { open: boolean; full?: boolean }) {
           </div>
         )}
         {next.length === 0 && <div className="px-5 py-6 text-sm text-ink-muted">{tx('player.nothingNext')}</div>}
-        <EditableQueue tracks={next} manual={manual} />
+        <EditableQueue tracks={next.slice(0, limit)} manual={manual} />
+        {limit < next.length && <div ref={moreRef} className="h-10" />}
       </div>
     )
 
@@ -1167,8 +1268,19 @@ function EditableQueue({ tracks, manual }: { tracks: Track[]; manual: Set<string
   const g = useRef<{ i: number; x: number; y: number; mode: 'idle' | 'swipe' | 'drag' | 'scroll'; timer: ReturnType<typeof setTimeout> } | null>(null)
   const [swipe, setSwipe] = useState<{ i: number; dx: number } | null>(null)
   const [drag, setDrag] = useState<{ i: number; dy: number } | null>(null)
-  const [gone, setGone] = useState<{ i: number; dir: number } | null>(null)
+  // удаление в два шага: строка уезжает вбок, потом плавно схлопывается по высоте (соседи подтягиваются, а не прыгают)
+  const [gone, setGone] = useState<{ i: number; dir: number; h: number; collapse: boolean } | null>(null)
   const blockClick = useRef(false)
+  // палец двигается чаще, чем рисуется кадр: последнее положение — в ref, перерисовка — раз в кадр
+  const live = useRef({ dx: 0, dy: 0 })
+  const frame = useRef(0)
+  const paint = (fn: () => void) => {
+    if (frame.current) return
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0
+      fn()
+    })
+  }
 
   // пока смахиваем или тащим — список не прокручивается
   useEffect(() => {
@@ -1218,32 +1330,39 @@ function EditableQueue({ tracks, manual }: { tracks: Track[]; manual: Set<string
       else if (Math.abs(dy) > 10) c.mode = 'scroll'
       if (c.mode !== 'idle') clearTimeout(c.timer)
     }
+    live.current = { dx, dy }
     if (c.mode === 'swipe') {
       blockClick.current = true
-      setSwipe({ i: c.i, dx })
+      paint(() => setSwipe({ i: c.i, dx: live.current.dx }))
     }
-    if (c.mode === 'drag') setDrag({ i: c.i, dy })
+    if (c.mode === 'drag') paint(() => setDrag({ i: c.i, dy: live.current.dy }))
   }
   const end = () => {
     const c = g.current
     g.current = null
     if (!c) return
     clearTimeout(c.timer)
-    if (c.mode === 'swipe' && swipe) {
-      const dir = Math.sign(swipe.dx)
+    cancelAnimationFrame(frame.current)
+    frame.current = 0
+    const { dx, dy } = live.current
+    live.current = { dx: 0, dy: 0 }
+    if (c.mode === 'swipe') {
+      const dir = Math.sign(dx)
       setSwipe(null)
-      if (Math.abs(swipe.dx) > width() * 0.35) {
-        // улетает вбок и пропадает из очереди
-        setGone({ i: c.i, dir })
+      if (Math.abs(dx) > width() * 0.35) {
+        // улетает вбок, потом строка схлопывается — и только тогда трек уходит из очереди
+        const h = (box.current?.children[c.i] as HTMLElement | undefined)?.offsetHeight ?? rowH()
+        setGone({ i: c.i, dir, h, collapse: false })
         const id = tracks[c.i].id
+        setTimeout(() => setGone((x) => x && { ...x, collapse: true }), 160)
         setTimeout(() => {
           removeFromQueue(id)
           setGone(null)
-        }, 180)
+        }, 330)
       }
     }
-    if (c.mode === 'drag' && drag) {
-      const to = target(c.i, drag.dy)
+    if (c.mode === 'drag') {
+      const to = target(c.i, dy)
       setDrag(null)
       if (to !== c.i) moveInQueue(c.i, to)
     }
@@ -1273,6 +1392,7 @@ function EditableQueue({ tracks, manual }: { tracks: Track[]; manual: Set<string
         return (
           <div
             key={t.id}
+            style={gone?.i === k ? { height: gone.collapse ? 0 : gone.h, overflow: 'hidden', transition: 'height 160ms cubic-bezier(.2,.8,.2,1)' } : undefined}
             className="relative touch-pan-y select-none"
             onTouchStart={(e) => start(k, e)}
             onTouchMove={move}
@@ -1292,7 +1412,7 @@ function EditableQueue({ tracks, manual }: { tracks: Track[]; manual: Set<string
               </div>
             )}
             <div style={style} className={cx('relative bg-page', dragging && 'shadow-2xl ring-1 ring-line')}>
-              <PhoneQueueRow t={t} tag={manual.has(t.id) ? tx('player.queuedTag') : undefined} handle />
+              <PhoneQueueRow t={t} tag={manual.has(t.id) ? tx('player.queuedTag') : undefined} handle ahead />
             </div>
           </div>
         )
@@ -1305,11 +1425,22 @@ function EditableQueue({ tracks, manual }: { tracks: Track[]; manual: Set<string
  * Строка очереди на телефоне: крупная обложка, название, исполнитель; справа — лежит ли на телефоне и ручка ≡.
  * Играющий — подсвечен строкой и точкой на обложке. Нажатие — играть
  */
-function PhoneQueueRow({ t, current, fade, tag, handle }: { t: Track; current?: boolean; fade?: number; tag?: string; handle?: boolean }) {
-  const { play, queue, queueName, covers, playing } = usePick('play', 'queue', 'queueName', 'covers', 'playing')
+// memo: строка перерисовывается, только когда меняется она сама, а не при каждом движении пальца по соседней
+const PhoneQueueRow = memo(PhoneQueueRowView)
+
+/** ahead — строка из «Дальше»: нажатие пропускает всё до неё (jumpTo); сыгранное сверху — просто играть снова */
+function PhoneQueueRowView({ t, current, fade, tag, handle, ahead }: { t: Track; current?: boolean; fade?: number; tag?: string; handle?: boolean; ahead?: boolean }) {
+  // подписка только на обложки: очередь и её название читаем в момент нажатия — смена очереди не перерисовывает сотни строк
+  const covers = useStore((s) => s.covers)
+  const playing = useStore((s) => (current ? s.playing : false))
   return (
     <div
-      onClick={() => !current && play(t.id, queue, queueName)}
+      onClick={() => {
+        if (current) return
+        const st = useStore.getState()
+        if (ahead) st.jumpTo(t.id)
+        else st.play(t.id, st.queue, st.queueName)
+      }}
       style={fade ? { opacity: fade } : undefined}
       className={cx('row-lazy flex cursor-pointer items-center gap-3.5 px-4 py-2 transition-colors active:bg-card-2', current && 'bg-card-2')}
     >

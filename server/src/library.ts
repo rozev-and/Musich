@@ -1977,6 +1977,15 @@ export class Library {
     if (!res.changes) throw notFound('Устройство не найдено')
   }
 
+  /**
+   * Забыть устройства, которые не появлялись дольше days дней: удалённое приложение, браузер с очищенными данными.
+   * Вернётся — зарегистрируется заново, на устройство ссылаются по имени, не по id
+   */
+  pruneDevices(days: number): number {
+    const before = new Date(Date.now() - days * 86_400_000).toISOString()
+    return Number(this.db.prepare('DELETE FROM devices WHERE last_seen_at < ?').run(before).changes)
+  }
+
   // ---------- сводка для главной и страницы «Сервер» ----------
 
   stats(userId: string): { tracks: number; albums: number; artists: number; musicBytes: number } {

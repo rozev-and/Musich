@@ -1,8 +1,7 @@
-import { Copy, Eye, EyeOff, ImagePlus, KeyRound, Laptop, LogOut, QrCode, RefreshCw, Server, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Copy, Eye, EyeOff, ImagePlus, KeyRound, Laptop, LogOut, QrCode, RefreshCw, Server, Trash2, X } from 'lucide-react'
 import { encode } from 'uqr'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Avatar } from '../components/Avatar'
-import { EditableCover } from '../components/CoverEditor'
 import { Modal } from '../components/Dialogs'
 import { cx, IconBtn } from '../components/ui'
 import { fmtAgo, t } from '../i18n'
@@ -11,7 +10,7 @@ import { toCoverDataUrl } from '../lib/covers'
 import { isHost } from '../mode'
 import { usePick, useStore } from '../store'
 import { PageTitle } from './Library'
-import { Integrations } from '../components/Integrations'
+import { Integrations, Logo, SERVICES } from '../components/Integrations'
 import { ScrobbleRows } from './Settings'
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -50,27 +49,17 @@ export function AccountPage() {
     <div>
       <PageTitle>{t('nav.account')}</PageTitle>
       {/* слева профиль (с паролем и выходом), справа — где выполнен вход; интеграции — своим разделом в меню */}
+      {/* профиль, сразу под ним — устройства и входы, потом защита; интеграции и статистика — одной строкой с окном */}
       <div className="grid items-start gap-3 xl:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-3">
           <Profile />
           {/* телефон без сервера: привязать — отсюда же, а не только из «Настроек» */}
           <BindServer />
-          {online && !viewing && <Security />}
-          {/* интеграции: сервисы с плейлистами (Яндекс, VK, Spotify, YouTube) и сайты статистики (ListenBrainz, Last.fm) */}
-          {online && !viewing && (
-            <>
-              <Integrations section={(title, children) => <Section title={title}>{children}</Section>} />
-            </>
-          )}
+          {online && !viewing && <Devices />}
         </div>
         <div className="flex min-w-0 flex-col gap-3">
-          {online && !viewing && <Devices />}
-          {/* сайты статистики — справа, под входами */}
-          {online && !viewing && (
-            <Section title={t('scr.section')}>
-              <ScrobbleRows bare />
-            </Section>
-          )}
+          {online && !viewing && <IntegrationsRow />}
+          {online && !viewing && <Security />}
         </div>
       </div>
     </div>
@@ -78,6 +67,56 @@ export function AccountPage() {
 }
 
 
+
+/**
+ * «Интеграции и статистика»: одна строка на странице (логотипы подключённого), всё остальное — в окне:
+ * сервисы с плейлистами (Яндекс, VK, Spotify, YouTube) и сайты статистики (ListenBrainz, Last.fm)
+ */
+function IntegrationsRow() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button onClick={() => setOpen(true)} className="widget flex w-full items-center gap-4 p-5 text-start transition-transform active:scale-[.99]">
+        <span className="flex -space-x-2">
+          {SERVICES.map((s) => (
+            <span key={s.id} className="rounded-full ring-2 ring-card">
+              <Logo s={s} size={30} />
+            </span>
+          ))}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[15px]">{t('acc.intStats')}</span>
+          <span className="block truncate text-xs text-muted">{SERVICES.map((s) => t(s.name)).join(', ')} · ListenBrainz, Last.fm</span>
+        </span>
+        <ChevronRight size={18} className="shrink-0 text-muted rtl:rotate-180" />
+      </button>
+      {open && (
+        <Modal onClose={() => setOpen(false)} wide>
+          <div className="mb-4 flex items-center gap-3">
+            <IconBtn title={t('common.back')} onClick={() => setOpen(false)} className="-ms-1 h-11 w-11 shrink-0 bg-card-3">
+              <ArrowLeft size={20} className="rtl:rotate-180" />
+            </IconBtn>
+            <div className="text-lg font-medium">{t('acc.intStats')}</div>
+          </div>
+          <div className="-mx-1 flex max-h-[75vh] flex-col gap-6 overflow-y-auto px-1 pb-1">
+            <Integrations
+              section={(title, children) => (
+                <div className="flex flex-col gap-3">
+                  <span className="label text-muted">{title}</span>
+                  {children}
+                </div>
+              )}
+            />
+            <div className="flex flex-col">
+              <span className="label pb-1 text-muted">{t('scr.section')}</span>
+              <ScrobbleRows bare />
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
 
 /** Без сервера (всё на телефоне): привязать свой ПК или сервер — библиотеки объединятся */
 function BindServer() {
@@ -105,6 +144,7 @@ function Profile() {
   const [email, setEmail] = useState(account.email)
   const [passOpen, setPassOpen] = useState(false)
   const [leaving, setLeaving] = useState(false) // окно «Выйти из аккаунта?»
+  const [photoMenu, setPhotoMenu] = useState(false) // нажали на аватарку: загрузить новую / убрать
   const file = useRef<HTMLInputElement>(null)
 
   const nameError = !name.trim() ? t('acc.nameEmpty') : ''
@@ -126,27 +166,20 @@ function Profile() {
       action={
         // выход — маленькой иконкой в углу, с подтверждением. Без сервера выходить неоткуда: профиль — сам телефон
         standalone ? undefined : (
-          <IconBtn title={t('acc.logout')} onClick={() => setLeaving(true)} className="-my-2 -me-2 h-8 w-8 text-muted hover:text-red">
-            <LogOut size={15} />
+          <IconBtn title={t('acc.logout')} onClick={() => setLeaving(true)} className="-my-3 -me-2 h-11 w-11 bg-card-3 text-ink hover:text-red">
+            <LogOut size={20} />
           </IconBtn>
         )
       }
     >
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
-        <div className="flex flex-col items-center gap-2">
-          <EditableCover rounded="rounded-full" onEdit={() => file.current?.click()}>
+      {/* слева крупная аватарка (нажал — загрузить новую или убрать), справа логин, имя и почта */}
+      <div className="flex items-start gap-4">
+        <div className="shrink-0">
+          <button onClick={() => setPhotoMenu(true)} aria-label={t('acc.uploadPhoto')} title={t('acc.uploadPhoto')} className="rounded-full transition-transform active:scale-95">
             {/* без фото — первая буква имени точками; меняется прямо по мере ввода */}
-            <Avatar name={name || account.name} src={account.avatar} size={80} />
-          </EditableCover>
-          <input ref={file} type="file" accept="image/*" hidden onChange={(e) => pickPhoto(e.target.files?.[0])} />
-          <button onClick={() => file.current?.click()} className="flex items-center gap-1.5 text-xs hover:underline">
-            <ImagePlus size={13} /> {t('acc.uploadPhoto')}
+            <Avatar name={name || account.name} src={account.avatar} size={104} />
           </button>
-          {account.avatar && (
-            <button onClick={() => saveAccount({ avatar: undefined })} className="text-xs text-muted hover:text-fg">
-              {t('acc.removePhoto')}
-            </button>
-          )}
+          <input ref={file} type="file" accept="image/*" hidden onChange={(e) => pickPhoto(e.target.files?.[0])} />
         </div>
 
         <form
@@ -191,6 +224,33 @@ function Profile() {
           </div>
         </form>
       </div>
+      {photoMenu && (
+        <Modal onClose={() => setPhotoMenu(false)}>
+          <div className="mb-3 text-lg font-medium">{t('acc.photo')}</div>
+          <div className="flex flex-col gap-1">
+            <button
+              onClick={() => {
+                setPhotoMenu(false)
+                file.current?.click()
+              }}
+              className="flex items-center gap-3 rounded-2xl px-4 py-3 text-start text-[15px] hover:bg-card-2"
+            >
+              <ImagePlus size={18} strokeWidth={1.6} /> {t('acc.uploadNew')}
+            </button>
+            {account.avatar && (
+              <button
+                onClick={() => {
+                  setPhotoMenu(false)
+                  saveAccount({ avatar: undefined })
+                }}
+                className="flex items-center gap-3 rounded-2xl px-4 py-3 text-start text-[15px] text-red hover:bg-card-2"
+              >
+                <Trash2 size={18} strokeWidth={1.6} /> {t('acc.removePhoto')}
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
       {passOpen && <PasswordDialog onClose={() => setPassOpen(false)} />}
       {leaving && (
         <Modal onClose={() => setLeaving(false)}>
@@ -440,9 +500,12 @@ function Devices() {
       title={t('acc.devices')}
       action={
         <div className="flex items-center gap-4">
-          <button onClick={() => setKeyOpen(true)} className="flex items-center gap-1.5 text-xs text-muted hover:text-fg">
-            <KeyRound size={13} /> {t('acc.syncKey')}
-          </button>
+          {/* ключ для консольного musich-sync (папка на ПК ↔ сервер) — только в веб-версии; приложениям он не нужен */}
+          {isHost && (
+            <button onClick={() => setKeyOpen(true)} className="flex items-center gap-1.5 text-xs text-muted hover:text-fg">
+              <KeyRound size={13} /> {t('acc.syncKey')}
+            </button>
+          )}
           <button onClick={() => setPairOpen(true)} className="flex items-center gap-1.5 rounded-full bg-sel px-3 py-1.5 text-xs text-on-sel">
             <QrCode size={13} /> {t('acc.pair')}
           </button>
@@ -500,7 +563,6 @@ function Security() {
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <div className="text-[15px]">{t('sec.totp')}</div>
-          <div className="text-xs text-muted">{on ? t('sec.totpOn') : t('sec.totpOff')}</div>
         </div>
         {on !== null && (
           <button onClick={() => setDialog(on ? 'disable' : 'enable')} className={cx(pill, on ? 'bg-card-3 text-red' : 'bg-sel text-on-sel')}>
@@ -511,7 +573,6 @@ function Security() {
       <div className="flex items-center gap-3 border-t border-line pt-3">
         <div className="min-w-0 flex-1">
           <div className="text-[15px]">{t('sec.logoutAll')}</div>
-          <div className="text-xs text-muted">{t('sec.logoutAllHint')}</div>
         </div>
         <button onClick={() => void logoutAll()} className={cx(pill, 'bg-card-3')}>
           <LogOut size={14} className="me-1.5 inline" />

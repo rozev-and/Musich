@@ -3,6 +3,8 @@ import type { Library } from './library.ts'
 import type { Prefs } from './prefs.ts'
 
 const HOUR = 3_600_000
+// устройство молчит дольше — приложение удалили или браузер забыл вход: убираем из «Устройств»
+const STALE_DEVICE_DAYS = 30
 // после последнего изменения в папке ждём, пока файл докопируется
 const SETTLE_MS = 4000
 
@@ -17,7 +19,15 @@ export interface Schedule {
  * и слежка за папками — новый или изменённый файл подхватывается сам, без кнопки «пересканировать»
  */
 export function startSchedule(lib: Library, scan: (folders?: string[]) => Promise<void>): Schedule {
-  const clean = () => void lib.cleanTrash().catch((e: Error) => lib.log.warn({ err: e.message }, 'корзина: чистка упала'))
+  const clean = () => {
+    void lib.cleanTrash().catch((e: Error) => lib.log.warn({ err: e.message }, 'корзина: чистка упала'))
+    try {
+      const n = lib.pruneDevices(STALE_DEVICE_DAYS)
+      if (n) lib.log.info({ n }, 'устройства: забыты давно молчавшие')
+    } catch (e) {
+      lib.log.warn({ err: (e as Error).message }, 'устройства: чистка упала')
+    }
+  }
   clean()
   const cleanTimer = setInterval(clean, HOUR)
   cleanTimer.unref()

@@ -77,7 +77,7 @@ export function Integrations({ section }: { section: (title: string, children: R
               return (
                 <div key={s.id} className={cx('flex min-w-0 flex-col gap-2 rounded-2xl p-3', st?.connected ? 'bg-card-2' : 'bg-card-2/50 ring-1 ring-line')}>
                   <div className="flex items-center gap-2.5">
-                    <Logo s={s} size={28} />
+                    <Logo s={s} size={40} />
                     <div className="min-w-0 flex-1 truncate text-sm font-medium">{t(s.name)}</div>
                   </div>
                   <div className="min-h-8 text-[11px] leading-snug text-muted">

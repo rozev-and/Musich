@@ -332,7 +332,8 @@ describe('пользователи: обновление старой базы (
     db.prepare("INSERT INTO playlists (id, name, track_ids, created_at, updated_at, seq) VALUES (?, 'Old', ?, '2026-01-01', '2026-01-01', 3)").run(playlistId, JSON.stringify(ids))
     db.prepare("INSERT INTO covers (kind, key, mime, file, updated_at, seq) VALUES ('album', 'LP', 'image/png', 'x.png', '2026-01-01', 4)").run()
     db.prepare("INSERT INTO plays (track_id, played_at) VALUES (?, '2026-01-03T00:00:00.000Z')").run(ids[1])
-    db.prepare("INSERT INTO devices (id, name, kind, created_at, last_seen_at, hw_id) VALUES ('dev-1', 'Nothing', 'phone', '2026-01-01', '2026-01-01', 'hw-old')").run()
+    // свежая отметка: давно молчащие устройства сервер забывает сам (schedule.ts)
+    db.prepare("INSERT INTO devices (id, name, kind, created_at, last_seen_at, hw_id) VALUES ('dev-1', 'Nothing', 'phone', '2026-01-01', ?, 'hw-old')").run(new Date().toISOString())
     // входом пользовались недавно: вход без дела дольше 90 дней истекает (auth.ts TOKEN_IDLE_MS)
     db.prepare("INSERT INTO tokens (id, hash, name, created_at, last_used_at) VALUES ('tok-1', ?, 'Телефон', '2026-01-01', ?)").run(
       createHash('sha256').update(oldToken).digest('hex'),

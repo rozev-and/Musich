@@ -10,7 +10,7 @@ import { EditableCover } from '../components/CoverEditor'
 import { isHost } from '../mode'
 import { ScopeSettings } from '../components/ScopeSettings'
 import { SharePlaylistButton, SharedWithMe } from '../components/SharedPlaylists'
-import { HeaderTitle } from './Library'
+import { HeaderBack } from './Library'
 import { gridClass, type ViewState } from '../components/CollectionControls'
 
 /** Импорт .m3u: ищем записи в библиотеке и открываем «Новый плейлист» с найденным и именем файла */
@@ -272,24 +272,25 @@ export function PlaylistPage() {
   const list = p.trackIds.map((id) => s.tracks.find((t) => t.id === id)).filter((t) => !!t)
   const ids = list.map((t) => t.id)
   const total = list.reduce((a, t) => a + t.duration, 0)
+  const back = () => {
+    s.setView('albums')
+    s.setAlbumsTab('mine')
+  }
 
   return (
     <div>
+      {/* назад: на телефоне — круглой стрелкой в шапке (как у альбома и артиста), на широком экране — кнопкой здесь */}
       <button
-        onClick={() => {
-          s.setView('albums')
-          s.setAlbumsTab('mine')
-        }}
-        className="label mb-4 inline-flex items-center gap-2 rounded-full bg-card-3 py-2.5 ps-3.5 pe-4 text-[13px] text-ink transition-colors hover:bg-sel hover:text-on-sel"
+        onClick={back}
+        className="label mb-4 hidden items-center gap-2 rounded-full bg-card-3 py-2.5 ps-3.5 pe-4 text-[13px] text-ink transition-colors hover:bg-sel hover:text-on-sel md:inline-flex"
       >
         <ArrowLeft size={18} className="rtl:rotate-180" /> {tx('col.mine')}
       </button>
-
-      <HeaderTitle text={p.system ? tx('pl.system') : tx('pl.playlist')} />
+      <HeaderBack label={tx('col.mine')} onBack={back} />
       {gear && <ScopeSettings kind="playlist" value={p.id} onClose={() => setGear(false)} />}
       <div className="widget relative mb-4 flex flex-col gap-5 p-5 md:flex-row md:items-center">
-        <IconBtn title={tx('scope.settings')} onClick={() => setGear(true)} className="absolute top-3 end-3 h-9 w-9 text-muted">
-          <Settings2 size={18} strokeWidth={1.6} />
+        <IconBtn title={tx('scope.settings')} onClick={() => setGear(true)} className="absolute top-3 end-3 h-11 w-11 bg-card-3 text-ink">
+          <Settings2 size={20} strokeWidth={1.7} />
         </IconBtn>
         <div className="flex min-w-0 flex-1 items-center gap-5">
           {p.system ? (
@@ -300,7 +301,7 @@ export function PlaylistPage() {
             </EditableCover>
           )}
           <div className="min-w-0">
-            <div className="truncate pe-8 text-2xl font-medium md:text-3xl">{p.name}</div>
+            <div className="truncate pe-12 text-2xl font-medium md:text-3xl">{p.name}</div>
             {p.description && <div className="truncate text-sm text-muted">{p.description}</div>}
             <div className="mt-1 font-mono text-[11px] text-muted">
               {tn('n.tracks', list.length)} · {tx('common.minutes', { n: Math.round(total / 60) })}
@@ -329,7 +330,8 @@ export function PlaylistPage() {
 
       <SelectionBar />
 
-      <div className="widget overflow-hidden p-2">
+      {/* строки треков — прямо на странице, как в альбоме и у артиста; на телефоне — до краёв экрана */}
+      <div className="-mx-4 sm:mx-0">
         {list.length === 0 ? (
           <div className="flex flex-col items-center gap-3 py-16 text-center">
             <ListMusic size={28} strokeWidth={1.4} className="text-muted" />

@@ -42,6 +42,18 @@ describe('устройство узнаётся, а не заводится за
     assert.equal((await list()).length, 2)
   })
 
+  test('давно молчащие устройства забываются, свежие остаются', async () => {
+    const old = await register({ name: 'Firefox · Windows', kind: 'desktop', hwId: 'web-old-1' })
+    const fresh = await register({ name: 'Firefox · Windows', kind: 'desktop', hwId: 'web-new-1' })
+    const longAgo = new Date(Date.now() - 31 * 86_400_000).toISOString()
+    s.lib.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(longAgo, old.id)
+    assert.equal(s.lib.pruneDevices(30), 1)
+    const ids = (await list()).map((d) => d.id)
+    assert.ok(!ids.includes(old.id))
+    assert.ok(ids.includes(fresh.id))
+    await s.app.inject({ method: 'DELETE', url: `/api/devices/${fresh.id}` })
+  })
+
   test('чужой id с другим номером не забирается', async () => {
     const mine = (await list()).find((d) => d.name === 'Nothing Phone')!
     const other = await register({ name: 'Nothing Phone', kind: 'phone', hwId: 'android-9999', id: mine.id })

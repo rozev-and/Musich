@@ -56,3 +56,11 @@ export const Share = {
 export const CapacitorShareTarget = {
   addListener: async () => noop,
 }
+
+// отпечатка и лица в приложении для ПК нет: переключатель в «Защите» не показывается, вход — по PIN
+export const NativeBiometric = {
+  isAvailable: async () => ({ isAvailable: false, biometryType: 0 }),
+  verifyIdentity: async () => {
+    throw new Error('нет биометрии на ПК')
+  },
+}

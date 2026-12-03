@@ -1,6 +1,6 @@
 import { Dices, Disc3, Heart, History, Laptop, MicVocal, Monitor, Moon, Pause, Play, RefreshCw, Server as ServerIcon, Smartphone, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useState, useRef } from 'react'
-import { groupByArtist } from '../lib/artists'
+import { artistsOf, groupByArtist } from '../lib/artists'
 import { trackCover } from '../lib/covers'
 import { fmtSize, t as tx, tn } from '../i18n'
 import { fmtTime, isOnDevice } from '../lib/format'
@@ -9,25 +9,21 @@ import { LIKED_ID, usePick, useStore } from '../store'
 import { Cover, cx, DotLine, DotNum } from '../components/ui'
 import { ScanBanner } from '../components/ScanBanner'
 import { AppFooter } from '../components/AppFooter'
-import { Logo as ServiceLogo } from '../components/Integrations'
-import { useRemoteLists } from '../components/Nav'
 
 const MB = 1024 * 1024
 
 // «Сейчас играет» тут нет: плеер и так всегда внизу экрана.
 // Ширины подобраны так, чтобы ряды закрывались без дыр и на 4, и на 6 колонках
 export function Home() {
-  // телефон: только нужное — плитки разделов, библиотека, синхронизация, место, устройства, любимые артисты
+  // телефон: только нужное — библиотека и синхронизация сверху, плитки разделов, место, устройства, любимые артисты
   if (!isHost)
     return (
       <div className="grid grid-cols-2 gap-3">
         <ScanBanner className="col-span-2" />
-        <Sections />
-        <RemoteLists />
         <Counter />
         <SyncWidget />
+        <Sections />
         <Storage />
-        <Devices />
         <TopArtists />
         <AppFooter className="col-span-2 pt-3 pb-1" />
       </div>
@@ -64,48 +60,16 @@ function Sections() {
   return (
     <div className="col-span-2 grid grid-cols-3 gap-3">
       {tiles.map(({ id, label, icon: Icon, n }) => (
-        <button key={id} onClick={() => setView(id)} className="widget flex flex-col items-start gap-3 p-4 text-start active:scale-[.98]">
-          <Icon size={20} strokeWidth={1.6} className="text-muted" />
-          <span className="mt-auto text-sm font-medium">{label}</span>
-          {n !== undefined && <span className="-mt-2 font-mono text-[11px] text-muted">{n}</span>}
+        // сверху значок и число справа, снизу название — у всех плиток на одной высоте
+        <button key={id} onClick={() => setView(id)} className="widget flex flex-col gap-4 p-4 text-start active:scale-[.98]">
+          <span className="flex items-start justify-between gap-2">
+            <Icon size={28} strokeWidth={1.5} className="text-muted" />
+            {n !== undefined && <span className="font-mono text-[11px] leading-none text-muted">{n}</span>}
+          </span>
+          <span className="mt-auto truncate text-sm font-medium">{label}</span>
         </button>
       ))}
     </div>
-  )
-}
-
-/**
- * Телефон: плейлисты подключённых сервисов (Яндекс, Spotify, …) — на ПК они в сайдбаре. Нет подключённых — блока нет:
- * подключают сервисы на сервере (в веб-морде)
- */
-function RemoteLists() {
-  const lists = useRemoteLists()
-  const openRemoteList = useStore((s) => s.openRemoteList)
-  if (!lists.length) return null
-  return (
-    <section className="widget col-span-2 flex flex-col gap-1 p-3">
-      <div className="px-2 pt-1 pb-1">
-        <Head>{tx('nav.integrations')}</Head>
-      </div>
-      {lists.map((l) => (
-        <button
-          key={`${l.service}:${l.list}`}
-          onClick={() => openRemoteList(l.service, l.list)}
-          className="flex items-center gap-3 rounded-2xl px-2 py-2 text-start active:bg-card-2"
-        >
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-card-2">
-            <ServiceLogo s={l.s} size={18} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm">{l.name}</span>
-            <span className="block truncate text-xs text-muted">{tx(l.s.name)}</span>
-          </span>
-          <span className="font-mono text-[11px] text-muted">
-            {l.have}/{l.total}
-          </span>
-        </button>
-      ))}
-    </section>
   )
 }
 
@@ -182,26 +146,49 @@ function Random() {
   )
 }
 
-/** Кого больше всего в библиотеке — точечными полосами; клик — треки артиста */
+/**
+ * «Чаще всего»: артисты по прослушиваниям из истории за последние 30 дней, а если за месяц пусто — за всё время.
+ * Трек с двумя артистами засчитывается обоим; полоска — доля от лидера. История грузится сама, если её ещё не брали
+ */
 function TopArtists() {
-  const tracks = useStore((s) => s.tracks)
-  const openScope = useStore((s) => s.openScope)
-  const counts = new Map<string, number>()
-  for (const [name, list] of groupByArtist(tracks)) counts.set(name, list.length)
-  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 4)
+  const { tracks, plays, loadPlays, openScope } = usePick('tracks', 'plays', 'loadPlays', 'openScope')
+  const needPlays = plays === null
+  useEffect(() => {
+    if (needPlays) void loadPlays()
+  }, [needPlays, loadPlays])
+  const byId = new Map(tracks.map((t) => [t.id, t]))
+  const since = Date.now() - 30 * 86_400_000
+  const recent = (plays ?? []).filter((p) => Date.parse(p.playedAt) >= since)
+  const month = recent.length > 0
+  const counts = new Map<string, [string, number]>()
+  for (const p of month ? recent : (plays ?? [])) {
+    const t = byId.get(p.trackId)
+    if (!t) continue
+    for (const name of artistsOf(t.artist)) {
+      const key = name.toLowerCase()
+      const c = counts.get(key)
+      if (c) c[1]++
+      else counts.set(key, [name, 1])
+    }
+  }
+  const top = [...counts.values()].sort((a, b) => b[1] - a[1]).slice(0, 4)
   const max = top[0]?.[1] ?? 1
   return (
     <section className="widget col-span-2 flex flex-col gap-3 p-5">
-      <Head>{tx('home.topArtists')}</Head>
-      <div className="mt-auto flex flex-col gap-2">
-        {top.map(([artist, n]) => (
-          <button key={artist} onClick={() => openScope({ type: 'artist', value: artist })} className="group flex items-center gap-3 text-start">
-            <span className="w-28 shrink-0 truncate text-sm group-hover:underline sm:w-36">{artist}</span>
-            <DotLine className="flex-1" value={n / max} />
-            <span className="w-6 shrink-0 text-end font-mono text-[11px] text-muted">{n}</span>
-          </button>
-        ))}
-      </div>
+      <Head right={top.length > 0 && <span className="font-mono text-[11px] text-muted">{tx(month ? 'home.top30' : 'home.topAll')}</span>}>{tx('home.topArtists')}</Head>
+      {top.length === 0 ? (
+        <p className="mt-auto text-sm text-muted">{tx('home.topNone')}</p>
+      ) : (
+        <div className="mt-auto flex flex-col gap-2">
+          {top.map(([artist, n]) => (
+            <button key={artist} onClick={() => openScope({ type: 'artist', value: artist })} className="group flex items-center gap-3 text-start">
+              <span className="w-28 shrink-0 truncate text-sm group-hover:underline sm:w-36">{artist}</span>
+              <DotLine className="flex-1" value={n / max} />
+              <span className="w-8 shrink-0 text-end font-mono text-[11px] text-muted">{n}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   )
 }
@@ -466,7 +453,9 @@ function Storage() {
 
 function Devices() {
   const icons = { desktop: Monitor, laptop: Laptop, phone: Smartphone }
-  const devices = useStore((s) => s.devices)
+  const all = useStore((s) => s.devices)
+  // сверху те, что на связи и появлялись недавно
+  const devices = [...all].sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt)
   return (
     <section className="widget col-span-2 flex flex-col gap-3 p-5 2xl:col-span-1">
       <Head>{tx('home.devices')}</Head>

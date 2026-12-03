@@ -1,6 +1,6 @@
 [package]
 name = "musich-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "MUSICH для ПК"
 authors = ["rozev"]
 license-file = "../../LICENSE"

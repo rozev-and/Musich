@@ -1,4 +1,4 @@
-import { ArrowLeft, FolderInput, Heart, Check, ChevronDown, GripVertical, Trash2, Play, CircleHelp, ChevronRight, DatabaseBackup, Eye, EyeOff, History, Library, Music2, Palette, PanelsTopLeft, RefreshCw, CornerLeftUp, Folder, FolderPlus, Moon, Pencil, Pipette, Plus, Sun, User, Users, X } from 'lucide-react'
+import { ArrowLeft, FolderInput, Heart, Check, ChevronDown, GripVertical, Trash2, Play, CircleHelp, ChevronRight, DatabaseBackup, Eye, EyeOff, History, Library, Music2, Palette, PanelsTopLeft, RefreshCw, Server as ServerIcon, HardDrive, Smartphone, CornerLeftUp, Folder, FolderPlus, Moon, Pencil, Pipette, Plus, Sun, User, Users, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Modal } from '../components/Dialogs'
 import { useDropdown } from '../components/CollectionControls'
@@ -13,11 +13,10 @@ import { NAV_CHOICES, SIDE_CHOICES } from '../components/Nav'
 import type { NavId, SideId } from '../store'
 import { api, ApiError, getApiBase, uploadBackup, type DirListing, type ServerPrefs, type ServerUser, type TrashItem, downloadBackup } from '../lib/api'
 import { ACCENTS, effectiveTheme, themeSel, themeVars, FONTS, fontStack, PALETTE_GROUPS, RADIUS_PRESETS, customPalette, themeAccent, newCustomTheme, onAccent, paletteById, PALETTES, previewBackground, type CustomTheme, type FontId } from '../lib/themes'
-import { MIN_PASSWORD, pathSep, QUALITY, selectIsOwner, userLabel, usePick, useStore, type Normalize, type QueueEnd, type SaverMode, type TrackCol } from '../store'
+import { MIN_PASSWORD, pathSep, QUALITY, refreshHomeRoute, selectIsOwner, userLabel, usePick, useStore, type Normalize, type QueueEnd, type SaverMode, type TrackCol } from '../store'
 import type { MusicFolder } from '../types'
 import type { View } from '../types'
-import { PageTitle } from './Library'
-import { AppFooter } from '../components/AppFooter'
+import { HeaderBack, PageTitle } from './Library'
 
 // Название строки — для окна, которое на узком экране открывает переключатель (Segmented)
 const RowTitle = createContext('')
@@ -126,8 +125,8 @@ function Sheet({ title, hint, onClose, children, wide, apply }: { title: string;
   return (
     <Modal onClose={onClose} wide={wide}>
       <div className={cx('flex flex-col', apply && 'max-h-[calc(100svh-6rem)]')}>
-        {preview && <LookPreview style={previewStyle} />}
-        {/* «назад» слева от заголовка, крупный — на телефоне в маленький не попасть */}
+        {/* порядок во всех окнах: шапка («назад» и название) → пример → варианты → «Отмена / Применить».
+            «Назад» слева от заголовка, крупный — на телефоне в маленький не попасть */}
         <div className="mb-4 flex shrink-0 items-center gap-3">
           <IconBtn title={t('common.back')} onClick={onClose} className="-ms-1 h-11 w-11 shrink-0 bg-card-3">
             <ArrowLeft size={20} className="rtl:rotate-180" />
@@ -137,6 +136,7 @@ function Sheet({ title, hint, onClose, children, wide, apply }: { title: string;
             {hint && <div className="text-xs text-muted">{hint}</div>}
           </div>
         </div>
+        {preview && <LookPreview style={previewStyle} />}
         {apply ? (
           <>
             <div className="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 pb-1">
@@ -161,7 +161,8 @@ function Sheet({ title, hint, onClose, children, wide, apply }: { title: string;
 
 // help — что показать в окне по кружку «?» рядом с заголовком.
 // value — что выбрано сейчас: тогда на узком экране вместо самого выбора — строка со значением, а выбор — в окне
-function Row({ title, hint, children, help, value, apply }: { title: string; hint?: string; children: ReactNode; help?: ReactNode; value?: ReactNode; apply?: boolean }) {
+/** full — настройка на всю ширину строкой ниже названия (на узком экране; на широком — как обычно, справа) */
+function Row({ title, hint, children, help, value, apply, full }: { title: string; hint?: string; children: ReactNode; help?: ReactNode; value?: ReactNode; apply?: boolean; full?: boolean }) {
   const [helpOpen, setHelpOpen] = useState(false)
   const [sheet, setSheet] = useState(false)
   return (
@@ -195,7 +196,7 @@ function Row({ title, hint, children, help, value, apply }: { title: string; hin
         {hint && <div className="text-xs text-muted">{hint}</div>}
       </div>
       {/* без прокрутки вбок: не помещается — переносится строкой ниже (полоса прокрутки резала глаза и обрезала обводку выбранного) */}
-      <div className="ms-auto flex min-w-0 max-w-full justify-end [&>*]:min-w-0">{children}</div>
+      <div className={cx('ms-auto flex min-w-0 max-w-full justify-end [&>*]:min-w-0', full && 'w-full @lg:w-auto [&>*]:w-full @lg:[&>*]:w-auto')}>{children}</div>
       {helpOpen && (
         <Modal onClose={() => setHelpOpen(false)}>
           <div className="mb-4 flex items-start justify-between gap-3">
@@ -636,7 +637,10 @@ function AccentPicker() {
 }
 
 /** Переключатель из нескольких вариантов — как у режима и качества. На узком экране — кнопка со значением и список в окне */
-function Segmented<T extends string | number>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
+type OptIcon = (typeof SIDE_CHOICES)[number]['icon']
+
+/** Выбор из вариантов: на узком экране — кнопкой с окном списка, на широком — пилюлями. icon — значок у варианта в окне */
+function Segmented<T extends string | number>({ value, options, onChange }: { value: T; options: { id: T; label: string; icon?: OptIcon }[]; onChange: (v: T) => void }) {
   const title = useContext(RowTitle)
   const [open, setOpen] = useState(false)
   const current = options.find((o) => o.id === value)
@@ -656,9 +660,10 @@ function Segmented<T extends string | number>({ value, options, onChange }: { va
                 onChange(o.id)
                 setOpen(false)
               }}
-              className={cx('flex items-center justify-between rounded-2xl px-4 py-3 text-start text-[15px] transition-colors', value === o.id ? 'bg-sel text-on-sel' : 'hover:bg-card-2')}
+              className={cx('flex items-center gap-3 rounded-2xl px-4 py-3 text-start text-[15px] transition-colors', value === o.id ? 'bg-sel text-on-sel' : 'hover:bg-card-2')}
             >
-              {o.label}
+              {o.icon && <o.icon size={18} strokeWidth={1.6} />}
+              <span className="flex-1">{o.label}</span>
               {value === o.id && <Check size={16} />}
             </button>
           ))}
@@ -686,7 +691,7 @@ function HistorySettings() {
 
   return (
     <Group title={t('set.history')}>
-      <Row title={t('set.histThreshold')} hint={t('set.histThresholdHint')}>
+      <Row title={t('set.histThreshold')}>
         <Segmented
           value={prefs.playThreshold}
           onChange={(v) => void setPrefs({ playThreshold: v })}
@@ -924,13 +929,13 @@ function NavRow({ field }: { field: 'nav' | 'side' }) {
   const side = field === 'side'
   const n = side ? (ui.side.includes('settings') ? ui.side.length : ui.side.length + 1) : ui.nav.length
   const title = t(side ? 'set.side' : 'set.nav')
-  const hint = t(side ? 'set.sideHint' : 'set.navHint')
+  // подсказка — только в окне выбора (там важно «от 2 до 6»), в строке настроек её нет
+  const hint = side ? undefined : t('set.navHint')
   return (
     <>
       <button onClick={() => setOpen(true)} className="group flex w-full items-center gap-3 border-b border-line py-4 text-start last:border-0">
         <span className="min-w-0 flex-1">
           <span className="block text-[15px]">{title}</span>
-          <span className="block text-xs text-muted">{hint}</span>
         </span>
         <span className="text-sm text-muted">{tn('n.items', n)}</span>
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-card-3 text-muted transition-colors group-hover:text-fg">
@@ -963,7 +968,6 @@ function ScaleRow() {
       <button onClick={() => (narrow ? setSheet(true) : setOpen(!open))} aria-expanded={open || sheet} className="group flex w-full items-center gap-3 py-4 text-start">
         <span className="min-w-0 flex-1">
           <span className="block text-[15px]">{t('set.scale')}</span>
-          <span className="block text-xs text-muted">{t('set.scaleHint')}</span>
         </span>
         <span className="font-dot text-sm font-black text-muted">{ui.scale}%</span>
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-card-3 text-muted transition-colors group-hover:text-fg">
@@ -1027,30 +1031,36 @@ function InterfaceSettings() {
   const COLS: [TrackCol, Key][] = [['album', 'col.album'], ['year', 'col.year'], ['added', 'col.added'], ['size', 'col.size'], ['duration', 'col.duration']]
   return (
     <Group title={t('set.interface')}>
-      <ScaleRow />
-      <Row title={t('set.start')} hint={t('set.startHint')}>
+      <Row title={t('set.start')}>
         <Segmented<View>
           value={ui.start}
           onChange={(v) => setUi({ start: v })}
-          options={(['home', 'library', 'albums', 'artists', 'history'] as const).map((v) => ({ id: v, label: t(`nav.${v}` as Key) }))}
+          options={(['home', 'library', 'albums', 'artists', 'history'] as const).map((v) => ({ id: v, label: t(`nav.${v}` as Key), icon: SIDE_CHOICES.find((c) => c.id === v)?.icon }))}
         />
       </Row>
-      <Row title={t('set.cols')} hint={t('set.colsHint')}>
-        <div className="flex flex-wrap justify-end gap-1.5">
-          {COLS.map(([k, label]) => (
-            <button
-              key={k}
-              onClick={() => setUi({ cols: { ...ui.cols, [k]: !ui.cols[k] } })}
-              className={cx('rounded-full px-3 py-1.5 text-xs transition-colors', ui.cols[k] ? 'bg-sel text-on-sel' : 'bg-card-3 text-muted hover:text-fg')}
-            >
-              {t(label)}
-            </button>
-          ))}
-        </div>
-      </Row>
-      <Row title={t('set.motion')} hint={t('set.motionHint')}>
+      <Row title={t('set.motion')}>
         <Toggle on={ui.motion} onChange={(v) => setUi({ motion: v })} />
       </Row>
+      <ScaleRow />
+      {/* колонки — в окне: в строке сколько включено, в окне — переключатель у каждой. Применяется сразу */}
+      <PopupRow
+        title={t('set.cols')}
+        apply={false}
+        value={
+          <span className="font-mono text-xs">
+            {COLS.filter(([k]) => ui.cols[k]).length}/{COLS.length}
+          </span>
+        }
+      >
+        <div className="flex flex-col">
+          {COLS.map(([k, label]) => (
+            <label key={k} className="flex items-center justify-between gap-3 border-b border-line py-3 text-[15px] last:border-0">
+              {t(label)}
+              <Toggle on={!!ui.cols[k]} onChange={(v) => setUi({ cols: { ...ui.cols, [k]: v } })} />
+            </label>
+          ))}
+        </div>
+      </PopupRow>
       <NavRow field="side" />
       <NavRow field="nav" />
     </Group>
@@ -1128,11 +1138,15 @@ function BackupSettings() {
   )
 }
 
+// название открытого раздела уже в шапке — у группы с тем же названием подпись не повторяем
+const SectionTitle = createContext('')
+
 function Group({ title, children }: { title: string; children: ReactNode }) {
+  const shown = useContext(SectionTitle)
   return (
     // @container: строки внутри становятся компактными по ширине самой группы, а не окна
     <section className="widget @container px-6 py-4">
-      <div className="label pt-2 pb-1 text-muted">{title}</div>
+      {title !== shown && <div className="label pt-2 pb-1 text-muted">{title}</div>}
       {children}
     </section>
   )
@@ -1147,13 +1161,13 @@ function RadiusValue() {
 }
 /** Внешний вид: режим, тема, акцент, скругление, шрифт, язык */
 function LookSettings() {
-  const { theme: chosenTheme, setTheme, lang, setLang, palette, customThemes } = usePick('theme', 'setTheme', 'lang', 'setLang', 'palette', 'customThemes')
+  const { theme: chosenTheme, setTheme, lang, setLang, palette, customThemes, ui, setUi } = usePick('theme', 'setTheme', 'lang', 'setLang', 'palette', 'customThemes', 'ui', 'setUi')
   const darkOnlyPalette = !!paletteById(palette, customThemes).darkOnly
   const theme = darkOnlyPalette ? 'dark' : chosenTheme
   return (
     <LookPreviewCtx.Provider value>
     <Group title={t('set.look')}>
-      <Row title={t('set.theme')} hint={darkOnlyPalette ? t('set.themeDarkOnly') : t('set.themeHint')}>
+      <Row title={t('set.theme')} hint={darkOnlyPalette ? t('set.themeDarkOnly') : undefined}>
         <div className="flex rounded-full bg-card-3 p-1">
           {(['light', 'dark'] as const).map((th) => (
             <button
@@ -1172,7 +1186,7 @@ function LookSettings() {
           ))}
         </div>
       </Row>
-      <PopupRow title={t('set.palette')} hint={t('set.paletteHint')} value={<ThemeValue />} wide>
+      <PopupRow title={t('set.palette')} value={<ThemeValue />} wide>
         <ThemePicker />
       </PopupRow>
       {/* цвета — окнами и на ПК: сверху пример, в нём подсвечено то, что меняет этот цвет */}
@@ -1185,17 +1199,20 @@ function LookSettings() {
       <PopupRow title={t('set.blocks')} hint={t('set.blocksHint')} value={<Swatch className="bg-card-3" />} focus="blocks">
         <BlocksPicker />
       </PopupRow>
-      <Row title={t('set.radius')} hint={t('set.radiusHint')} value={<RadiusValue />} apply>
+      <PopupRow title={t('set.font')} value={<FontValue />}>
+        <FontPicker />
+      </PopupRow>
+      <Row title={t('set.radius')} value={<RadiusValue />} apply>
         <RadiusPicker />
       </Row>
       {/* ползунок — прямо в строке, без окна: на телефоне в окне он работал криво */}
-      <Row title={t('set.glass')} hint={t('set.glassHint')}>
+      <Row title={t('set.glass')}>
         <GlassPicker />
       </Row>
-      <PopupRow title={t('set.font')} hint={t('set.fontHint')} value={<FontValue />}>
-        <FontPicker />
-      </PopupRow>
-      <Row title={t('set.lang')} hint={t('set.langHint')} value={<span className="font-dot font-black">{lang.toUpperCase()}</span>}>
+      <Row title={t('set.coverTint')}>
+        <Toggle on={ui.coverTint} onChange={(v) => setUi({ coverTint: v })} />
+      </Row>
+      <Row title={t('set.lang')} value={<span className="font-dot font-black">{lang.toUpperCase()}</span>}>
         {/* коротко кодом точечным шрифтом; полное название на самом языке — в подсказке */}
         <div dir="ltr" className="flex flex-wrap justify-end gap-1.5">
           {LANGS.map((l) => (
@@ -1267,14 +1284,14 @@ function PlaybackSettings() {
         </Row>
       )}
       {isHost && settings.hotkeys && <HotkeyList />}
-      <Row title={t('set.quality')} hint={t('set.qualityHint')}>
+      <Row title={t('set.quality')} hint={t('set.qualityHint')} full>
         <div className="flex rounded-full bg-card-3 p-1">
           {QUALITY.map((q) => (
             <button
               key={q}
               title={t(`quality.${q}.hint`)}
               onClick={() => setSetting('quality', q)}
-              className={cx('rounded-full px-3 py-1.5 text-xs transition-colors', settings.quality === q ? 'bg-sel text-on-sel' : 'text-muted')}
+              className={cx('min-w-0 flex-auto truncate rounded-full px-1.5 py-1.5 text-xs transition-colors @lg:flex-none @lg:px-3', settings.quality === q ? 'bg-sel text-on-sel' : 'text-muted')}
             >
               {t(`quality.${q}`)}
             </button>
@@ -1308,24 +1325,7 @@ function DeviceSettings() {
             </button>
           </Row>
         ) : (
-          <>
-            {/* адрес, к которому телефон подключён сейчас, и связь с ним; сменить — экран подключения */}
-            <Row title={t('set.address')} hint={conn === 'online' ? t('server.online') : t('server.offline')}>
-              <div className="flex items-center gap-2">
-                <span dir="ltr" className="max-w-48 truncate font-mono text-xs">
-                  {getApiBase().replace(/^https?:\/\//, '') || '—'}
-                </span>
-                <button onClick={changeServer} className="rounded-full bg-card-3 px-4 py-2 text-sm">
-                  {t('common.change')}
-                </button>
-              </div>
-            </Row>
-            <Row title={t('solo.unbind')} hint={t('solo.unbindHint')}>
-              <button onClick={() => setUnbinding(true)} className="rounded-full bg-card-3 px-4 py-2 text-sm">
-                {t('solo.unbind')}
-              </button>
-            </Row>
-          </>
+          <ServerCard online={conn === 'online'} onChange={changeServer} />
         )}
       </Group>
       {unbinding && (
@@ -1346,34 +1346,62 @@ function DeviceSettings() {
           </div>
         </Sheet>
       )}
+      {!standalone && (
+        <Group title={t('nav.sync')}>
+          {/* размер всей библиотеки — прямо у варианта, отдельной подсказки не нужно */}
+          <Row title={t('set.keepWhat')}>
+            <Segmented<'some' | 'all'>
+              value={settings.autoDownload ? 'all' : 'some'}
+              onChange={(v) => setSetting('autoDownload', v === 'all')}
+              options={[
+                { id: 'some', label: t('set.keepSome') },
+                { id: 'all', label: `${t('set.keepAll')} · ${fmtSize(tracks.reduce((a, x) => a + x.sizeMb, 0))}` },
+              ]}
+            />
+          </Row>
+          <Row title={t('set.wifi')}>
+            <Toggle on={settings.wifiOnly} onChange={(v) => setSetting('wifiOnly', v)} />
+          </Row>
+          {/* опасное — последним; подсказка остаётся: без неё непонятно, что станет с музыкой */}
+          <Row title={t('solo.unbind')} hint={t('solo.unbindHint')}>
+            <button onClick={() => setUnbinding(true)} className="rounded-full bg-card-3 px-4 py-2 text-sm">
+              {t('solo.unbind')}
+            </button>
+          </Row>
+        </Group>
+      )}
+    </div>
+  )
+}
+
+/** «Хранилище»: где лежит музыка на телефоне, что с ней после удаления приложения, лимит места и вопрос при удалении */
+function StorageSection() {
+  const { settings, setSetting } = usePick('settings', 'setSetting')
+  return (
+    <div className="flex flex-col gap-3">
       <StorageSettings />
-      <SaverSettings />
-      <PinSettings />
-      <Group title={t('nav.sync')}>
-        <Row title={t('set.keepWhat')} hint={t('set.autoDlHint', { size: fmtSize(tracks.reduce((a, x) => a + x.sizeMb, 0)) })}>
-          <Segmented<'some' | 'all'>
-            value={settings.autoDownload ? 'all' : 'some'}
-            onChange={(v) => setSetting('autoDownload', v === 'all')}
-            options={[
-              { id: 'some', label: t('set.keepSome') },
-              { id: 'all', label: t('set.keepAll') },
-            ]}
-          />
-        </Row>
-        <Row title={t('set.wifi')} hint={t('set.wifiHint')}>
-          <Toggle on={settings.wifiOnly} onChange={(v) => setSetting('wifiOnly', v)} />
-        </Row>
-        <Row title={t('space.limit')} hint={t('space.limitHint')}>
+      <Group title={t('set.space')}>
+        <Row title={t('space.limit')}>
           <Segmented<number>
             value={settings.storageLimitGb}
             onChange={(v) => setSetting('storageLimitGb', v)}
-            options={[0, 5, 10, 20, 40].map((g) => ({ id: g, label: g ? t("space.gb", { n: g }) : t("space.noLimit") }))}
+            options={[0, 5, 10, 20, 40].map((g) => ({ id: g, label: g ? t('space.gb', { n: g }) : t('space.noLimit') }))}
           />
         </Row>
-        <Row title={t('set.askDel')} hint={t('set.askDelHint')}>
+        <Row title={t('set.askDel')}>
           <Toggle on={settings.askOnDelete} onChange={(v) => setSetting('askOnDelete', v)} />
         </Row>
       </Group>
+    </div>
+  )
+}
+
+/** «Устройство»: экономия заряда и PIN-код — про сам телефон, а не про сервер */
+function PhoneSection() {
+  return (
+    <div className="flex flex-col gap-3">
+      <SaverSettings />
+      <PinSettings />
     </div>
   )
 }
@@ -1430,6 +1458,34 @@ function StorageSettings() {
   )
 }
 
+/**
+ * «Отпечаток или лицо»: открывать экран блокировки биометрией вместо набора PIN. Только когда PIN включён и на телефоне
+ * настроены отпечаток или лицо. Включить — сначала подтвердить биометрией (чтобы не включить то, что не работает)
+ */
+function BioRow() {
+  const toast = useStore((s) => s.toast)
+  const [avail, setAvail] = useState(false)
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    void import('../lib/biometric').then(async (b) => {
+      setOn(b.bioEnabled())
+      setAvail(await b.bioAvailable())
+    })
+  }, [])
+  if (!avail && !import.meta.env.DEV) return null
+  const change = async (v: boolean) => {
+    const b = await import('../lib/biometric')
+    if (v && !(await b.bioVerify(t('bio.prompt'), t('common.cancel')))) return toast(t('bio.failed'), 'error')
+    b.setBioEnabled(v)
+    setOn(v)
+  }
+  return (
+    <Row title={t('bio.title')}>
+      <Toggle on={on} onChange={(v) => void change(v)} />
+    </Row>
+  )
+}
+
 /** «Защита»: PIN-код при запуске и после фона. Включить — придумать и повторить; выключить — ввести нынешний */
 function PinSettings() {
   const { hasPin, setPinCode, toast } = usePick('hasPin', 'setPinCode', 'toast')
@@ -1459,9 +1515,11 @@ function PinSettings() {
   }
   return (
     <Group title={t('pin.group')}>
-      <Row title={t('pin.title')} hint={t('pin.hint')}>
+      <Row title={t('pin.title')}>
         <Toggle on={hasPin} onChange={() => setOpen(true)} />
       </Row>
+      {/* в разработке (vite dev) строка видна всегда — посмотреть вид в браузере; в сборках — только с PIN */}
+      {(hasPin || import.meta.env.DEV) && <BioRow />}
       {open && (
         <Sheet title={hasPin ? t('pin.turnOff') : t('pin.turnOn')} hint={hasPin ? t('pin.enterCurrent') : t('pin.forgot')} onClose={close}>
           <form
@@ -1488,8 +1546,8 @@ function PinSettings() {
 /** «Экономия заряда»: авто / вкл / выкл и что сейчас */
 function SaverSettings() {
   const { ui, setUi, power } = usePick('ui', 'setUi', 'power')
-  const battery = power.battery === null ? '' : ` · ${t('set.saverBattery', { n: Math.round(power.battery * 100) })}`
-  const hint = power.saving ? t('set.saverActive') + battery : ui.saver === 'auto' ? t('set.saverAutoHint') + battery : t('set.saverOffHint')
+  // текущий заряд не пишем: он и так виден в шторке телефона
+  const hint = power.saving ? t('set.saverActive') : ui.saver === 'auto' ? t('set.saverAutoHint') : t('set.saverOffHint')
   return (
     <Group title={t('set.saver')}>
       <Row title={t('set.saver')} hint={hint}>
@@ -1519,7 +1577,10 @@ const SECTIONS = [
   { id: 'backup', label: 'bak.title', icon: DatabaseBackup, Body: BackupSettings, host: true, need: 'owner' },
   { id: 'playback', label: 'set.playback', icon: Music2, Body: PlaybackSettings },
   { id: 'edits', label: 'set.editsSection', icon: Pencil, Body: EditsSettings, host: false, need: 'server' },
+  // телефон: синхронизация с сервером, хранилище на телефоне и сам телефон (заряд, PIN) — тремя разделами
   { id: 'device', label: 'nav.sync', icon: RefreshCw, Body: DeviceSettings, host: false },
+  { id: 'storage', label: 'set.storageSection', icon: HardDrive, Body: StorageSection, host: false },
+  { id: 'phone', label: 'set.phoneSection', icon: Smartphone, Body: PhoneSection, host: false },
 ] as const satisfies readonly { id: string; label: Key; icon: typeof Palette; Body: () => ReactNode; host?: boolean; need?: 'owner' | 'users' | 'server' }[]
 
 /**
@@ -1539,9 +1600,16 @@ export function Settings() {
     (x) => (!('host' in x) || x.host === isHost) && (!('need' in x) || (x.need === 'owner' ? isOwner : x.need === 'server' ? !standalone : hasUsers)),
   )
   const current = sections.find((x) => x.id === open)
+  // телефон: раздел — отдельной страницей: в шапке стрелка «назад», ниже только настройки этого раздела, без списка
+  const narrow = useNarrowScreen()
 
   const pick = (id: (typeof SECTIONS)[number]['id']) => {
     setOpen(id)
+    if (narrow) {
+      const main = document.querySelector('main')
+      if (main) main.scrollTop = 0
+      return
+    }
     // в одну колонку раздел открывается под списком — подкручиваем к нему (колонки зависят от ширины страницы, а не окна)
     requestAnimationFrame(() => {
       const body = bodyRef.current
@@ -1549,6 +1617,18 @@ export function Settings() {
       if (body && nav && body.offsetLeft <= nav.offsetLeft + 1) body.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
   }
+
+  if (narrow && current)
+    return (
+      <div className="@container">
+        <HeaderBack label={t('nav.settings')} onBack={() => setOpen(null)} title={t(current.label)} />
+        <SectionTitle.Provider value={t(current.label)}>
+          <div key={current.id} className="rise">
+            <current.Body />
+          </div>
+        </SectionTitle.Provider>
+      </div>
+    )
 
   return (
     <div className="@container">
@@ -1568,18 +1648,16 @@ export function Settings() {
                 onClick={() => pick(id)}
                 aria-current={open === id}
                 className={cx(
-                  'flex items-center gap-3 rounded-2xl px-3 py-3 text-start text-[15px] transition-colors',
+                  'flex items-center gap-3.5 rounded-2xl px-3.5 py-4 text-start text-base transition-colors',
                   open === id ? 'bg-sel text-on-sel' : 'hover:bg-card-2',
                 )}
               >
-                <Icon size={18} strokeWidth={1.6} className={open === id ? '' : 'text-muted'} />
+                <Icon size={20} strokeWidth={1.6} className={open === id ? '' : 'text-muted'} />
                 <span className="flex-1">{t(label)}</span>
-                <ChevronRight size={16} className={cx('rtl:rotate-180', open === id ? '' : 'text-muted')} />
+                <ChevronRight size={18} className={cx('rtl:rotate-180', open === id ? '' : 'text-muted')} />
               </button>
             ))}
           </nav>
-
-          <AppFooter className="py-2" />
         </div>
 
         <div ref={bodyRef} className="min-w-0 scroll-mt-4">
@@ -2138,10 +2216,10 @@ export function ScrobbleRows({ inPage, bare }: { inPage?: boolean; bare?: boolea
     <>
       {/* отдельной подпиской в «Истории» — иначе строки терялись среди настроек истории */}
       {!bare && <div className={cx('label pb-1 text-muted', inPage ? 'pt-3' : 'border-t border-line pt-5')}>{t('scr.section')}</div>}
-      <PopupRow title="ListenBrainz" hint={t('scr.lbHint')} value={value(st.listenbrainz)} apply={false}>
+      <PopupRow title="ListenBrainz" value={value(st.listenbrainz)} apply={false}>
         {(close) => <ScrobbleBody service="listenbrainz" st={st} onChange={setSt} onDone={close} />}
       </PopupRow>
-      <PopupRow title="Last.fm" hint={t('scr.lfHint')} value={value(st.lastfm)} apply={false}>
+      <PopupRow title="Last.fm" value={value(st.lastfm)} apply={false}>
         {(close) => <ScrobbleBody service="lastfm" st={st} onChange={setSt} onDone={close} />}
       </PopupRow>
     </>
@@ -2339,6 +2417,8 @@ function LanRow() {
         setData(r)
         setText(short(r.manual))
         toast(t('lan.saved'), 'ok')
+        // телефон: сразу запомнить новые домашние адреса, чтобы следующий маршрут учёл их
+        if (!isHost) void refreshHomeRoute()
       },
       (e) => toast(e instanceof ApiError && e.status === 400 ? t('lan.bad') : t('auth.offline'), 'error'),
     )
@@ -2356,6 +2436,92 @@ function LanRow() {
         className="w-60 max-w-full rounded-2xl bg-card-3 px-4 py-2.5 font-mono text-sm outline-none placeholder:text-muted focus:ring-1 focus:ring-fg"
       />
     </Row>
+  )
+}
+
+/**
+ * Телефон: сервер карточкой, как на экране синхронизации. Два адреса одного сервера: сверху домен (если есть),
+ * под ним домашний. Точка слева — по какому адресу телефон ходит сейчас; она же — связь (нет связи — мигает красным). Домашний владелец правит прямо в строке
+ */
+function ServerCard({ online, onChange }: { online: boolean; onChange: () => void }) {
+  type Lan = { manual: string; found: string[] }
+  type Health = { version?: string; public?: string | null; lan?: string[] }
+  const toast = useStore((s) => s.toast)
+  const base = getApiBase()
+  const [health, setHealth] = useState<Health | null>(null)
+  const [lan, setLan] = useState<Lan | null>(null) // только владельцу и админам
+  const [text, setText] = useState('')
+  const short = (u: string) => u.replace(/^https?:\/\//, '').replace(/\/+$/, '')
+  useEffect(() => {
+    if (!online) return
+    api<Health>('/health').then(setHealth, () => {})
+    api<Lan>('/server/lan').then(
+      (r) => {
+        setLan(r)
+        setText(short(r.manual))
+      },
+      () => setLan(null),
+    )
+  }, [online, base])
+
+  const isDomain = (u: string) => /^https?:\/\/[^/]*[a-z][^/]*\.[a-z]{2,}(:\d+)?\/?$/i.test(u) && !/\.local(:\d+)?\/?$/i.test(u)
+  const domain = health?.public || (isDomain(base) ? base : '')
+  const auto = lan?.found[0] ?? health?.lan?.[0] ?? (!isDomain(base) ? base : '')
+  const local = lan?.manual || auto
+  const viaDomain = !!domain && short(base) === short(domain)
+
+  const save = () => {
+    if (!lan || text.trim() === short(lan.manual)) return
+    api<Lan>('/server/lan', { method: 'PUT', body: { manual: text } }).then(
+      (r) => {
+        setLan(r)
+        setText(short(r.manual))
+        toast(t('lan.saved'), 'ok')
+        void refreshHomeRoute()
+      },
+      (e) => toast(e instanceof ApiError && e.status === 400 ? t('lan.bad') : t('auth.offline'), 'error'),
+    )
+  }
+  const dot = (on: boolean) => <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', !on ? 'bg-dot-off' : online ? 'bg-fg' : 'blink bg-red')} />
+
+  return (
+    <div className="flex flex-col gap-3 py-3">
+      <div className="flex items-center gap-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-card-3">
+          <ServerIcon size={18} strokeWidth={1.6} />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-1" dir="ltr">
+          {domain && (
+            <div className="flex items-center gap-2">
+              {dot(viaDomain)}
+              <span className="truncate font-mono text-sm">{short(domain)}</span>
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            {dot(!viaDomain)}
+            {lan ? (
+              <input
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onBlur={save}
+                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                placeholder={short(auto) || '192.168.1.50:2290'}
+                aria-label={t('lan.title')}
+                className="-mx-1 min-w-0 flex-1 rounded-lg bg-transparent px-1 font-mono text-sm outline-none placeholder:text-fg focus:bg-card-3 focus:placeholder:text-muted"
+              />
+            ) : (
+              <span className="truncate font-mono text-sm">{short(local) || '—'}</span>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[11px] whitespace-nowrap text-muted">{health?.version ? `musich-server v${health.version}` : ''}</span>
+        <button onClick={onChange} className="text-xs whitespace-nowrap text-muted hover:text-fg">
+          {t('dev.otherServer')}
+        </button>
+      </div>
+    </div>
   )
 }
 

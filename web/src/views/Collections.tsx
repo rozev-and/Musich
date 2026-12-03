@@ -1,4 +1,4 @@
-import { CalendarDays, CalendarPlus, CaseSensitive, Disc3, GripVertical, ListMusic, MicVocal, Search } from 'lucide-react'
+import { Cable, CalendarDays, CalendarPlus, CaseSensitive, Check, ChevronDown, Disc3, GripVertical, ListMusic, MicVocal } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   gridClass,
@@ -20,8 +20,12 @@ import { usePick, useStore } from '../store'
 import type { Track } from '../types'
 import { Cover, cx, DotBar } from '../components/ui'
 import { isHost } from '../mode'
-import { PageTitle, STICKY_BAR } from './Library'
+import { PageTitle, SearchButton, STICKY_BAR } from './Library'
 import { MinePlaylists } from './Playlists'
+import { Logo as ServiceLogo } from '../components/Integrations'
+import { useRemoteLists } from '../components/Nav'
+import { DotText } from '../components/DotText'
+import { createPortal } from 'react-dom'
 
 /** Карточка альбома или артиста — одна на все три вида */
 interface Item {
@@ -126,7 +130,6 @@ const GridCard = memo(GridCardView, (a, b) => sameItem(a.item, b.item) && a.smal
 const Row = memo(RowView, (a, b) => sameItem(a.item, b.item) && a.compact === b.compact && a.round === b.round)
 
 function GridCardView({ item: i, small, round, size }: { item: Item; small: boolean; round: boolean; size: ViewState['size'] }) {
-  const local = i.local
   return (
     <button
       onClick={i.open}
@@ -145,15 +148,6 @@ function GridCardView({ item: i, small, round, size }: { item: Item; small: bool
       <div className={cx('w-full', small ? 'px-0.5 pt-2' : round ? 'pt-4' : 'px-1 pt-3 pb-1')}>
         <div className={cx('truncate', small ? 'text-xs' : 'text-[15px]')}>{i.title}</div>
         <div className={cx('truncate text-muted', small ? 'text-[10px]' : 'text-xs')}>{i.sub}</div>
-        {/* сколько треков альбома на этом устройстве — только у устройства */}
-        {!isHost && !i.artist && !small && (
-          <div className="mt-3 flex items-center gap-2">
-            <DotBar className="flex-1" dots={Math.min(20, i.tracks.length)} size={4} value={local / i.tracks.length} />
-            <span className="font-mono text-[10px] text-muted">
-              {local}/{i.tracks.length}
-            </span>
-          </div>
-        )}
       </div>
     </button>
   )
@@ -187,9 +181,9 @@ function Controls<K extends string>(p: {
   gridOnly?: boolean
 }) {
   return (
-    <div className={cx(STICKY_BAR, 'mb-2 flex items-center gap-2 p-2 md:gap-3')}>
-      {/* телефон: поиск — кнопкой с лупой (открывает общий поиск), на ПК — поле на всё свободное место */}
-      <SearchIcon />
+    <div className={cx(STICKY_BAR, 'mb-2 flex flex-wrap items-center gap-2 p-2 sm:flex-nowrap md:gap-3')}>
+      {/* телефон: поиск — кнопкой-полем, как в «Треках» (открывает общий поиск); на ПК — поле на всё свободное место */}
+      <SearchButton />
       {/* поле поиска — с sm; на телефоне вместо него лупа */}
       <div className="hidden min-w-0 flex-1 sm:flex">
         <SearchBox value={p.query} onChange={p.setQuery} placeholder={p.placeholder} />
@@ -200,21 +194,6 @@ function Controls<K extends string>(p: {
         <ViewPicker view={p.view} onChange={p.setView} gridOnly={p.gridOnly} />
       </div>
     </div>
-  )
-}
-
-/** Телефон: поиск круглой кнопкой с лупой — место в панели остаётся вкладкам, порядку и виду */
-function SearchIcon() {
-  const setSearchOpen = useStore((s) => s.setSearchOpen)
-  return (
-    <button
-      onClick={() => setSearchOpen(true)}
-      title={tx('lib.search')}
-      aria-label={tx('lib.search')}
-      className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-ink/20 text-ink-muted sm:hidden"
-    >
-      <Search size={18} strokeWidth={1.8} />
-    </button>
   )
 }
 
@@ -237,35 +216,128 @@ export function Albums() {
 
   const mineCount = playlists.length + 1 // +1 — «Избранное»
   const tabs = [
-    { id: 'albums' as const, label: tx('nav.albums') },
-    { id: 'mine' as const, label: tx('col.mine') },
+    { id: 'albums' as const, label: tx('nav.albums'), icon: Disc3 },
+    { id: 'mine' as const, label: tx('col.mine'), icon: ListMusic },
+    { id: 'remote' as const, label: tx('nav.integrations'), icon: Cable },
   ]
-
-  // компактный переключатель — помещается в одну строку с поиском, порядком и видом
-  const tabsRow = (
-    <div className="flex shrink-0 rounded-full bg-card-3 p-1">
-      {tabs.map((t) => (
-        <button
-          key={t.id}
-          onClick={() => setAlbumsTab(t.id)}
-          className={cx(
-            'rounded-full px-3 py-2 text-sm transition-colors sm:px-4 sm:py-1.5 sm:text-xs',
-            albumsTab === t.id ? 'bg-sel-page text-on-sel-page' : 'text-ink-muted hover:text-ink',
-          )}
-        >
-          {t.label}
-        </button>
-      ))}
-    </div>
-  )
 
   return (
     <div>
-      {/* количество — под заголовком, как у артистов */}
-      <PageTitle sub={albumsTab === 'albums' ? tn('n.albums', albumCount) : tn('n.playlists', mineCount)}>{tx('nav.albums')}</PageTitle>
-      {/* вкладки — в одной строке с поиском, порядком и видом; у «Моих» — то же самое */}
-      {albumsTab === 'albums' ? <TagAlbums tabs={tabsRow} /> : <MineWithControls tabs={tabsRow} />}
+      {/* заголовок — он же переключатель: «Альбомы ⌄» открывает список из трёх; количество — под ним */}
+      {/* число — рядом с заголовком через точку; у «Интеграций» его нет */}
+      <PageTitle count={albumsTab === 'albums' ? albumCount.toLocaleString() : albumsTab === 'mine' ? mineCount.toLocaleString() : undefined}>
+        <TitleSwitch tabs={tabs} value={albumsTab} onChange={setAlbumsTab} />
+      </PageTitle>
+      {albumsTab === 'albums' ? <TagAlbums /> : albumsTab === 'mine' ? <MineWithControls /> : <RemoteWithControls />}
     </div>
+  )
+}
+
+/**
+ * Заголовок страницы точками со стрелкой; нажали — список разделов под ним. Список рисуется поверх всего (в body):
+ * шапка телефона обрезает то, что выходит за её край
+ */
+function TitleSwitch<T extends string>({ tabs, value, onChange }: { tabs: { id: T; label: string; icon: typeof Disc3 }[]; value: T; onChange: (v: T) => void }) {
+  const [at, setAt] = useState<{ top: number; left: number } | null>(null)
+  const btn = useRef<HTMLButtonElement>(null)
+  const cur = tabs.find((x) => x.id === value) ?? tabs[0]
+  const big = !btn.current?.closest('header') && typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches
+  useEffect(() => {
+    if (!at) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setAt(null)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [at])
+  return (
+    <>
+      <button
+        ref={btn}
+        onClick={() => {
+          const r = btn.current!.getBoundingClientRect()
+          setAt(at ? null : { top: r.bottom + 8, left: r.left })
+        }}
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        className="flex max-w-full items-center gap-2 text-start"
+      >
+        <DotText text={cur.label} size={big ? 44 : 32} trimTop />
+        <ChevronDown size={big ? 26 : 20} strokeWidth={2} className={cx('shrink-0 text-ink-muted transition-transform', at && 'rotate-180')} />
+      </button>
+      {at &&
+        createPortal(
+          <div className="fixed inset-0 z-[60]" onClick={() => setAt(null)}>
+            <div
+              role="menu"
+              onClick={(e) => e.stopPropagation()}
+              style={{ top: at.top, left: Math.max(12, at.left) }}
+              className="widget fixed flex min-w-56 flex-col gap-0.5 p-1.5 shadow-xl"
+            >
+              {tabs.map((x) => (
+                <button
+                  key={x.id}
+                  role="menuitem"
+                  onClick={() => {
+                    onChange(x.id)
+                    setAt(null)
+                  }}
+                  className={cx(
+                    'flex items-center gap-3 rounded-2xl px-3.5 py-3 text-start text-[15px] transition-colors',
+                    x.id === value ? 'bg-sel text-on-sel' : 'hover:bg-card-2',
+                  )}
+                >
+                  <x.icon size={18} strokeWidth={1.6} />
+                  <span className="flex-1">{x.label}</span>
+                  {x.id === value && <Check size={16} />}
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  )
+}
+
+/**
+ * «Интеграции»: плейлисты подключённых сервисов (Яндекс Музыка, Spotify, YouTube Music, VK) — сколько их треков уже
+ * есть в библиотеке. Подключают сервисы на сервере, здесь только списки
+ */
+function RemoteWithControls() {
+  const lists = useRemoteLists()
+  const openRemoteList = useStore((s) => s.openRemoteList)
+  return (
+    <>
+      {lists.length === 0 ? (
+        <p className="px-6 py-10 text-center text-sm text-ink-muted">{tx('col.noRemote')}</p>
+      ) : (
+        <div className={cx('grid gap-3', gridClass(2))}>
+          {lists.map((l) => (
+            <button
+              key={`${l.service}:${l.list}`}
+              onClick={() => openRemoteList(l.service, l.list)}
+              className="widget group p-3 text-start active:scale-[.98]"
+            >
+              {/* логотип на весь квадрат: круг значка растянут на диагональ (×√2), углы срезает скругление */}
+              <span className="relative block aspect-square w-full overflow-hidden rounded-[calc(20px*var(--rk,1))] transition-transform group-hover:scale-[.98]">
+                <span className="absolute -inset-[21%] [&>svg]:h-full [&>svg]:w-full">
+                  <ServiceLogo s={l.s} />
+                </span>
+              </span>
+              <span className="block px-1 pt-3 pb-1">
+                <span className="block truncate text-[15px]">{l.name}</span>
+                <span className="block truncate text-xs text-muted">{tx(l.s.name)}</span>
+                <span className="mt-3 flex items-center gap-2">
+                  <DotBar className="flex-1" dots={Math.min(10, Math.max(1, l.total))} size={4} value={l.total ? l.have / l.total : 0} />
+                  <span className="font-mono text-[10px] text-muted">
+                    {l.have}/{l.total}
+                  </span>
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -278,14 +350,13 @@ const MINE_SORTS: SortOption<MineSort>[] = [
 ]
 
 /** «Мои» плейлисты: поиск по названию, порядок (свой — с перетаскиванием, по названию, по числу треков, по изменению) и размер сетки */
-function MineWithControls({ tabs }: { tabs: ReactNode }) {
+function MineWithControls() {
   const [query, setQuery] = useState('')
   const [sort, setSort] = useSaved<SortState<MineSort>>('tunich-mine-sort', { key: 'manual', desc: false })
   const [view, setView] = useSaved<ViewState>('tunich-mine-view', { mode: 'grid', size: 2, cols: 3, shape: 'square' })
   return (
     <>
       <Controls
-        tabs={tabs}
         query={query}
         setQuery={setQuery}
         placeholder={tx('col.searchPlaylists')}
@@ -301,7 +372,7 @@ function MineWithControls({ tabs }: { tabs: ReactNode }) {
   )
 }
 
-function TagAlbums({ tabs }: { tabs: ReactNode }) {
+function TagAlbums() {
   const { tracks, openScope, covers, openCoverEdit } = usePick('tracks', 'openScope', 'covers', 'openCoverEdit')
   const [query, setQueryState] = useState(() => remembered('albums').query)
   const setQuery = (q: string) => {
@@ -358,7 +429,7 @@ function TagAlbums({ tabs }: { tabs: ReactNode }) {
 
   return (
     <>
-      <Controls tabs={tabs} query={query} setQuery={setQuery} placeholder={tx('col.searchAlbums')} sorts={ALBUM_SORTS} sort={sort} setSort={setSort} view={view} setView={setView} />
+      <Controls query={query} setQuery={setQuery} placeholder={tx('col.searchAlbums')} sorts={ALBUM_SORTS} sort={sort} setSort={setSort} view={view} setView={setView} />
       <ItemsView items={items} view={view} memoryKey="albums" />
       <p className="label mt-4 text-ink-muted">{tx(isHost ? 'col.albumsHintHost' : 'col.albumsHint')}</p>
     </>
@@ -423,7 +494,7 @@ export function Artists() {
 
   return (
     <div>
-      <PageTitle sub={tn('n.artists', items.length)}>{tx('nav.artists')}</PageTitle>
+      <PageTitle count={items.length.toLocaleString()}>{tx('nav.artists')}</PageTitle>
       <Controls query={query} setQuery={setQuery} placeholder={tx('col.searchArtists')} sorts={ARTIST_SORTS} sort={sort} setSort={setSort} view={view} setView={setView} />
       <ItemsView items={items} view={view} memoryKey="artists" />
     </div>

@@ -171,8 +171,9 @@ body {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #8885; border-radius: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
-/* телефон и планшет: полосы прокрутки не нужны — листают пальцем, а место они съедают */
-@media (pointer: coarse) {
+/* телефон и планшет: полосы прокрутки не нужны — листают пальцем, а место они съедают.
+   Узкий экран (вид телефона, в том числе в браузере на ПК) — тоже без них */
+@media (pointer: coarse), (max-width: 639px) {
   * { scrollbar-width: none; }
   ::-webkit-scrollbar { display: none; }
 }

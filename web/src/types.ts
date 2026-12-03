@@ -78,7 +78,7 @@ export interface Account {
   avatar?: string // data:-url, ужатый до квадрата; нет — в аватарке первая буква имени
 }
 
-export type AlbumsTab = 'albums' | 'mine'
+export type AlbumsTab = 'albums' | 'mine' | 'remote'
 
 export type PlaylistEditor = { mode: 'create'; addIds: string[]; name?: string } | { mode: 'edit'; id: string } | null
 

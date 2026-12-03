@@ -25,6 +25,7 @@ const app = (mode: string) => {
     { find: /^@capacitor\/filesystem$/, replacement: src('./src/platform/desktop/filesystem.ts') },
     { find: /^@capacitor\/(preferences|network|device|app|share)$/, replacement: misc },
     { find: /^@capgo\/capacitor-share-target$/, replacement: misc },
+    { find: /^@capgo\/capacitor-native-biometric$/, replacement: misc },
   ]
 }
 

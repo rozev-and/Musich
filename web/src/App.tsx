@@ -103,11 +103,7 @@ export default function App() {
   const locked = useStore((s) => s.locked)
   const hasTrack = useStore((s) => !!selectCurrent(s))
   const View = views[view]
-  // новая вкладка — сверху, а не на прокрутке прошлой
   const mainRef = useRef<HTMLElement>(null)
-  useLayoutEffect(() => {
-    if (mainRef.current) mainRef.current.scrollTop = 0
-  }, [view])
 
   // режим, тема и акцент — CSS-переменными на <html>; до первой отрисовки, чтобы не мигала тема по умолчанию
   useLayoutEffect(() => applyTheme(theme, palette, accent, customThemes, sel, blocks), [theme, palette, accent, customThemes, sel, blocks])
@@ -207,7 +203,7 @@ export default function App() {
 
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         <ViewAsBanner />
-        <header className="flex items-center justify-between px-4 md:hidden">
+        <header className="flex min-h-14 items-center justify-between px-4 py-1 md:hidden">
           {/* логотип — только на Главной; на остальных тут название страницы (его кладёт сюда PageTitle) */}
           {view === 'home' ? <Logo /> : <div id="page-title" className="min-w-0 flex-1 pe-3" />}
           <div className="flex items-center gap-2">
@@ -217,13 +213,13 @@ export default function App() {
               onClick={() => setUploadOpen(true)}
               aria-label={t('nav.addMusic')}
               title={t('nav.addMusic')}
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-sel-page text-on-sel-page"
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-sel-page text-on-sel-page"
             >
-              <Upload size={16} />
+              <Upload size={18} />
             </button>
             {/* на телефоне сайдбара нет — аккаунт открывается аватаркой в шапке */}
             <button onClick={() => setView('account')} aria-label={t('nav.account')} title={t('nav.account')} className="shrink-0">
-              <Avatar name={account.name} src={account.avatar} size={36} />
+              <Avatar name={account.name} src={account.avatar} size={44} />
             </button>
           </div>
         </header>
@@ -232,6 +228,9 @@ export default function App() {
         <main ref={mainRef} className={cx('min-h-0 flex-1 overflow-y-auto px-4 pt-2 md:pt-6 md:pb-4', hasTrack ? 'pb-[150px]' : 'pb-[84px]')}>
           {/* key — новая вкладка мягко проявляется, а не подменяется рывком */}
           <div key={view} className="view-in">
+            {/* сначала наверх, потом вкладка сама вернёт свою прокрутку (альбомы, артисты): сброс — первым ребёнком,
+                его эффект срабатывает раньше эффектов вкладки. Раньше сброс стоял в App и затирал возврат на место */}
+            <ScrollTop target={mainRef} />
             <Suspense fallback={null}>
               <View />
             </Suspense>
@@ -265,4 +264,12 @@ export default function App() {
         <LoadingBar />
     </div>
   )
+}
+
+/** Новая вкладка — сверху, а не на прокрутке прошлой. Монтируется заново с каждой вкладкой (key у обёртки) */
+function ScrollTop({ target }: { target: React.RefObject<HTMLElement | null> }) {
+  useLayoutEffect(() => {
+    if (target.current) target.current.scrollTop = 0
+  }, [target])
+  return null
 }

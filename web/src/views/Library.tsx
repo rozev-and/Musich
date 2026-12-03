@@ -20,7 +20,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import { getLang, t as tx, tn, type Key } from '../i18n'
-import { hasArtist } from '../lib/artists'
+import { artistsOf, hasArtist } from '../lib/artists'
 import { isOnDevice } from '../lib/format'
 import { usePick, useStore } from '../store'
 import type { Filter, Sort, SortKey, Track } from '../types'
@@ -332,11 +332,11 @@ function FiltersMenu(p: {
         aria-haspopup="dialog"
         aria-expanded={open || sheet}
         className={cx(
-          'flex items-center gap-2 rounded-full border py-2.5 ps-4 pe-3 text-xs transition-colors',
+          'flex h-11 min-w-11 items-center justify-center gap-2 rounded-full border px-3 text-xs transition-colors sm:h-auto sm:justify-start sm:py-2.5 sm:ps-4 sm:pe-3',
           active ? 'border-sel bg-sel text-on-sel' : 'border-fg/20 text-fg hover:border-fg/50',
         )}
       >
-        <SlidersHorizontal size={14} strokeWidth={1.8} className={cx('shrink-0', !active && 'text-muted')} />
+        <SlidersHorizontal size={17} strokeWidth={1.8} className={cx('shrink-0 sm:size-3.5', !active && 'text-muted')} />
         <span className="hidden sm:inline">{tx('lib.filters')}</span>
         {active > 0 && <span className="grid h-4 min-w-4 place-items-center rounded-full bg-on-sel px-1 font-mono text-[10px] text-sel">{active}</span>}
         <ChevronDown size={14} className={cx('hidden shrink-0 transition-transform sm:block', !active && 'text-muted', open && 'rotate-180')} />
@@ -471,7 +471,7 @@ export function SearchButton() {
   return (
     <button
       onClick={() => setSearchOpen(true)}
-      className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full border border-fg/20 px-3.5 text-sm text-muted sm:hidden"
+      className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full border border-ink/20 px-4 text-sm text-muted sm:hidden"
     >
       <Search size={16} strokeWidth={1.8} className="shrink-0" />
       <span className="truncate">{tx('lib.search')}</span>
@@ -492,6 +492,27 @@ export function HeaderTitle({ text }: { text: string }) {
   return <div className="label mb-2 text-ink-muted">{text}</div>
 }
 
+/** Телефон: стрелка «назад» в шапке вместо названия страницы. На широком экране — ничего (там своя кнопка на странице) */
+/** title — название рядом со стрелкой точками (например, раздел настроек); без него — только стрелка */
+export function HeaderBack({ label, onBack, title }: { label: string; onBack: () => void; title?: string }) {
+  const slot = useHeaderSlot()
+  if (!slot) return null
+  return createPortal(
+    <div className="flex min-w-0 items-center gap-3">
+      <button onClick={onBack} aria-label={label} title={label} className="widget grid h-11 w-11 shrink-0 place-items-center rounded-full text-ink transition-transform active:scale-95">
+        <ArrowLeft size={20} className="rtl:rotate-180" />
+      </button>
+      {title && (
+        <h1 className="min-w-0 truncate text-3xl font-extralight tracking-tight">
+          {/* длинные названия («Воспроизведение», «Синхронизация») — мельче, чтобы влезли рядом со стрелкой и кнопками */}
+          <DotText text={title} size={title.length > 10 ? 22 : 32} trimTop />
+        </h1>
+      )}
+    </div>,
+    slot,
+  )
+}
+
 /** Место в шапке телефона под название страницы (#page-title в App); на широком экране — null */
 function useHeaderSlot() {
   const [el, setEl] = useState<HTMLElement | null>(null)
@@ -505,20 +526,31 @@ function useHeaderSlot() {
   return el
 }
 
-export function PageTitle({ children, sub }: { children: React.ReactNode; sub?: React.ReactNode }) {
+/** count — число рядом с заголовком через точку («АЛЬБОМЫ · 1 593»): вместо отдельной строки-подписи под ним */
+export function PageTitle({ children, sub, count }: { children: React.ReactNode; sub?: React.ReactNode; count?: React.ReactNode }) {
   // телефон: заголовок — в шапке, она не прокручивается; на странице — только подпись
   const slot = useHeaderSlot()
+  const countEl = count !== undefined && (
+    <span className="flex shrink-0 items-center gap-2 font-mono text-sm text-ink-muted">
+      <span className="h-1.5 w-1.5 rounded-full bg-red" />
+      {count}
+    </span>
+  )
   return (
-    <div className={slot ? 'mb-3' : 'mb-5'}>
+    <div className={slot ? (sub ? 'mb-3' : 'mb-2') : 'mb-5'}>
       {slot &&
         createPortal(
-          <h1 className="truncate text-2xl font-extralight tracking-tight">{typeof children === 'string' ? <DotText text={children} size={26} trimTop /> : children}</h1>,
+          <h1 className="flex min-w-0 items-center gap-2.5 text-3xl font-extralight tracking-tight">
+            <span className="min-w-0 truncate">{typeof children === 'string' ? <DotText text={children} size={32} trimTop /> : children}</span>
+            {countEl}
+          </h1>,
           slot,
         )}
       {/* заголовок страницы — из точек, как логотип; не строка (редко) — обычным текстом */}
       {!slot && (
-        <h1 className="text-4xl font-extralight tracking-tight md:text-5xl">
+        <h1 className="flex items-center gap-3 text-4xl font-extralight tracking-tight md:text-5xl">
           {typeof children === 'string' ? <DotText text={children} size={44} trimTop /> : children}
+          {countEl}
         </h1>
       )}
       {sub && <div className={cx('text-sm text-ink-muted', !slot && 'mt-1')}>{sub}</div>}
@@ -633,7 +665,6 @@ export function Library() {
     return () => io.disconnect()
   }, [limit, list.length])
 
-  const total = list.reduce((a, t) => a + t.duration, 0)
   // Играем то и в том порядке, что на экране: альбом/артист, сортировка, фильтр, поиск
   // тот же порядок — тот же массив: иначе прогресс загрузки одного трека перерисовывал бы все строки списка
   const queueRef = useRef<string[]>([])
@@ -666,6 +697,14 @@ export function Library() {
     [byNumber, renumbering, list, moveTrackNumber],
   )
 
+  // исполнитель альбома — самый частый у его треков
+  const albumArtist = useMemo(() => {
+    if (scope?.type !== 'album') return ''
+    const n = new Map<string, number>()
+    for (const t of scoped) n.set(t.artist, (n.get(t.artist) ?? 0) + 1)
+    return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+  }, [scope, scoped])
+
   return (
     <div>
       {scope && (
@@ -674,18 +713,27 @@ export function Library() {
             openScope(null)
             setView(scope.type === 'album' ? 'albums' : 'artists')
           }}
-          className="label mb-4 inline-flex items-center gap-2 rounded-full bg-card-3 py-2.5 ps-3.5 pe-4 text-[13px] text-ink transition-colors hover:bg-sel hover:text-on-sel"
+          className="label mb-4 hidden items-center gap-2 rounded-full bg-card-3 py-2.5 ps-3.5 pe-4 text-[13px] text-ink transition-colors hover:bg-sel hover:text-on-sel md:inline-flex"
         >
           <ArrowLeft size={18} className="rtl:rotate-180" /> {scope.type === 'album' ? tx('nav.albums') : tx('nav.artists')}
         </button>
       )}
 
-      {scope && <HeaderTitle text={scope.type === 'album' ? tx('lib.album') : tx('lib.artist')} />}
+      {/* телефон: в шапке вместо надписи «Альбом» / «Артист» — круглая стрелка назад на уровне аватарки */}
+      {scope && (
+        <HeaderBack
+          label={scope.type === 'album' ? tx('nav.albums') : tx('nav.artists')}
+          onBack={() => {
+            openScope(null)
+            setView(scope.type === 'album' ? 'albums' : 'artists')
+          }}
+        />
+      )}
       {scope && gear && <ScopeSettings kind={scope.type} value={scope.value} onClose={() => setGear(false)} />}
       {scope ? (
         <div className="widget relative mb-4 flex items-center gap-5 p-5">
-          <IconBtn title={tx('scope.settings')} onClick={() => setGear(true)} className="absolute top-3 end-3 h-9 w-9 text-muted">
-            <Settings2 size={18} strokeWidth={1.6} />
+          <IconBtn title={tx('scope.settings')} onClick={() => setGear(true)} className="absolute top-3 end-3 h-11 w-11 bg-card-3 text-ink">
+            <Settings2 size={20} strokeWidth={1.7} />
           </IconBtn>
           <EditableCover
             rounded={scope.type === 'artist' ? 'rounded-full' : 'rounded-3xl'}
@@ -700,7 +748,16 @@ export function Library() {
             />
           </EditableCover>
           <div className="min-w-0">
-            <div className="truncate pe-8 text-2xl font-medium md:text-3xl">{scope.value}</div>
+            <div className="truncate pe-12 text-2xl font-medium md:text-3xl">{scope.value}</div>
+            {/* у альбома — исполнитель (самый частый у его треков); нажал — открылся артист */}
+            {scope.type === 'album' && albumArtist && (
+              <button
+                onClick={() => openScope({ type: 'artist', value: artistsOf(albumArtist)[0] ?? albumArtist })}
+                className="block max-w-full truncate pe-12 text-start text-[15px] text-ink hover:underline"
+              >
+                {albumArtist}
+              </button>
+            )}
             <div className="mt-1 text-sm text-muted">
               {/* у артиста и альбома — все его треки, а не только то, что прошло фильтры */}
               {tn('n.tracks', scoped.length)} · {tx('common.minutes', { n: Math.round(scoped.reduce((a, t) => a + t.duration, 0) / 60) })}
@@ -717,13 +774,14 @@ export function Library() {
           </div>
         </div>
       ) : (
-        <PageTitle sub={`${tn('n.tracks', list.length)} · ${tx('common.minutes', { n: Math.round(total / 60) })}`}>
+        <PageTitle count={list.length.toLocaleString()}>
           {tx('lib.title')}
         </PageTitle>
       )}
 
       {/* поиск и фильтры прилипают к верху при прокрутке */}
-      <div className={cx(STICKY_BAR, 'mb-2 flex items-center gap-2 md:gap-3')}>
+      {/* высота и отступы — как у полосы альбомов и плейлистов: кнопки по 44 px, отступ 8 */}
+      <div className={cx(STICKY_BAR, 'mb-2 flex items-center gap-2 p-2 md:gap-3')}>
         <SearchButton />
         <label className="widget hidden min-w-0 flex-1 items-center gap-3 rounded-full px-4 py-2.5 sm:flex sm:px-5 sm:py-3">
           <Search size={16} strokeWidth={1.6} className="text-muted" />

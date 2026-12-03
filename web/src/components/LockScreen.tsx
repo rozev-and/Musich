@@ -1,6 +1,7 @@
-import { Delete } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Delete, Fingerprint } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { t } from '../i18n'
+import { bioEnabled } from '../lib/biometric'
 import { pinLength } from '../lib/pin'
 import { useStore } from '../store'
 import { Logo } from './Nav'
@@ -9,9 +10,19 @@ import { cx } from './ui'
 /** Экран PIN-кода: при запуске и при возвращении из фона (больше 30 с). Точки — сколько цифр набрано */
 export function LockScreen() {
   const unlock = useStore((s) => s.unlock)
+  const unlockBio = useStore((s) => s.unlockBio)
   const [pin, setPin] = useState('')
   const [wrong, setWrong] = useState(false)
   const len = pinLength()
+  const bio = bioEnabled()
+
+  // отпечаток или лицо включены — системное окно сразу; отменили — остаётся ввод PIN и кнопка повторить
+  const asked = useRef(false) // окно — один раз на показ экрана (в разработке эффект срабатывает дважды)
+  useEffect(() => {
+    if (!bio || asked.current) return
+    asked.current = true
+    void unlockBio()
+  }, [bio, unlockBio])
 
   useEffect(() => {
     if (pin.length !== len) return
@@ -25,7 +36,8 @@ export function LockScreen() {
 
   const press = (d: string) => setPin((p) => (p.length < len ? p + d : p))
   // widget-text: внутри page-layer текст на блоке — цветом блока, а не страницы
-  const key = 'widget-text grid h-16 w-16 place-items-center rounded-full bg-card text-2xl text-fg transition-transform active:scale-90'
+  // крупные кнопки: по 80 px — по ним легко попасть большим пальцем
+  const key = 'widget-text grid h-20 w-20 place-items-center rounded-full bg-card text-3xl text-fg transition-transform active:scale-90'
 
   return (
     <div className="page-layer fixed inset-0 z-[100] flex flex-col items-center justify-center gap-10 p-6" style={{ paddingTop: 'var(--safe-top)' }}>
@@ -34,22 +46,28 @@ export function LockScreen() {
         <span className="text-sm text-ink-muted">{wrong ? t('pin.wrong') : t('pin.enter')}</span>
         <div className={cx('flex gap-3', wrong && 'animate-pulse')}>
           {Array.from({ length: len }, (_, i) => (
-            <span key={i} className={cx('h-3.5 w-3.5 rounded-full', i < pin.length ? 'bg-ink' : 'bg-ink/20', wrong && 'bg-red')} />
+            <span key={i} className={cx('h-4 w-4 rounded-full', i < pin.length ? 'bg-ink' : 'bg-ink/20', wrong && 'bg-red')} />
           ))}
         </div>
       </div>
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-3 gap-5">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
           <button key={d} onClick={() => press(d)} className={key}>
             <span className="font-dot font-black">{d}</span>
           </button>
         ))}
-        <span />
+        {bio ? (
+          <button onClick={() => void unlockBio()} aria-label={t('bio.retry')} title={t('bio.retry')} className="grid h-20 w-20 place-items-center rounded-full text-ink-muted">
+            <Fingerprint size={28} />
+          </button>
+        ) : (
+          <span />
+        )}
         <button onClick={() => press('0')} className={key}>
           <span className="font-dot font-black">0</span>
         </button>
-        <button onClick={() => setPin((p) => p.slice(0, -1))} aria-label={t('pin.erase')} className="grid h-16 w-16 place-items-center rounded-full text-ink-muted">
-          <Delete size={22} />
+        <button onClick={() => setPin((p) => p.slice(0, -1))} aria-label={t('pin.erase')} className="grid h-20 w-20 place-items-center rounded-full text-ink-muted">
+          <Delete size={26} />
         </button>
       </div>
     </div>

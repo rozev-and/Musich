@@ -1,6 +1,6 @@
 {
   "name": "musich-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "type": "module",
@@ -24,6 +24,7 @@
     "@capacitor/network": "8.0.1",
     "@capacitor/preferences": "8.0.1",
     "@capacitor/share": "8.0.3",
+    "@capgo/capacitor-native-biometric": "8.9.3",
     "@capgo/capacitor-share-target": "8.0.63",
     "@fontsource-variable/comfortaa": "^5.3.0",
     "@fontsource-variable/golos-text": "^5.3.0",
