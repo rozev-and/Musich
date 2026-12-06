@@ -51,9 +51,25 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: deploy/windows/out/MUSICH-Setup*.exe
+      # Текст релиза — ссылка «что изменилось с прошлой версии». Задаём явно, а не generate_release_notes: тот при
+      # каждой пересборке дописывал заметки к уже имеющимся, и «Full Changelog» в релизе множился
+      - name: Текст релиза
+        id: notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          prev="$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | sort -V | awk -v t="$TAG" '$0 == t { print p; exit } { p = $0 }')"
+          if [ -n "$prev" ]; then
+            echo "body=**Full Changelog**: https://github.com/$REPO/compare/$prev...$TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "body=**Full Changelog**: https://github.com/$REPO/commits/$TAG" >> "$GITHUB_OUTPUT"
+          fi
       - name: В релиз
         uses: softprops/action-gh-release@v2
         with:
+          body: ${{ steps.notes.outputs.body }}
           # «Последний релиз» — самый новый по версии и дате создания: пересборка старого тега его не перехватит
           # (на него смотрят проверка обновлений в MUSICH и кнопки «Скачать» в README)
           make_latest: legacy
@@ -61,7 +77,6 @@ jobs:
             deploy/windows/out/MUSICH-Setup.exe
             deploy/windows/out/MUSICH-Setup-*.exe
             deploy/windows/out/SHA256SUMS.txt
-          generate_release_notes: true
 
   desktop:
     runs-on: windows-latest
