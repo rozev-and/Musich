@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1><img src="MUSICH-header-static.svg" alt="MUSICH by rozev" width="100%"></h1>
+<h1><img src="docs/media/MUSICH-header-static.svg" alt="MUSICH by rozev" width="100%"></h1>
 
 **No one should decide what you listen to.**
 
@@ -71,7 +71,7 @@ Build a playlist on your PC, save it on your phone and listen even in airplane m
 
 ## Looks the way YOU want
 
-<img src="MUSICH-themes-paired.gif" width="100%" alt="19 MUSICH themes on desktop and mobile, dark and light modes and four cover shapes in the full player">
+<img src="docs/media/MUSICH-themes-paired.gif" width="100%" alt="19 MUSICH themes on desktop and mobile, dark and light modes and four cover shapes in the full player">
 
 Pick a theme from Monochrome to Neon, or start with your own photo or gradient. Try square artwork, rounded corners, a circle or a spinning record in the full player.
 
@@ -79,11 +79,11 @@ Pick a theme from Monochrome to Neon, or start with your own photo or gradient. 
 
 Connect to your server and open **Account → Integrations and stats**. Compare your **Spotify, YouTube Music, Yandex Music and VK** playlists with your library. MUSICH matches titles and artists so you can play the tracks you already own and copy a list of the ones you’re missing. You can also import audio files from your **Telegram** profile.
 
-<img src="MUSICH-services-en.gif" width="100%" alt="Five MUSICH integrations. Compare playlists with your library and import audio files from your Telegram profile.">
+<img src="docs/media/MUSICH-services-en.gif" width="100%" alt="Five MUSICH integrations. Compare playlists with your library and import audio files from your Telegram profile.">
 
 **Last.fm and ListenBrainz** bring together your listening history across devices. Connect either site or both to see your top artists and how your taste changes over time. Your server sends details of new plays from the moment you connect. Your audio files stay with you.
 
-<img src="MUSICH-stats-en.gif" width="100%" alt="Connect Last.fm and ListenBrainz and see how your MUSICH server sends listening history to both sites.">
+<img src="docs/media/MUSICH-stats-en.gif" width="100%" alt="Connect Last.fm and ListenBrainz and see how your MUSICH server sends listening history to both sites.">
 
 <details>
 <summary><strong>How to connect each service</strong></summary>
@@ -100,7 +100,7 @@ Connect to your server and open **Account → Integrations and stats**. Compare 
 
 ## MUSICH Mesh
 
-<img src="MUSICH-mesh-en.gif" width="100%" alt="Phone, PC and server work independently, in pairs and together. Offline devices are marked in red. Ten devices sync their libraries and form a mesh.">
+<img src="docs/media/MUSICH-mesh-en.gif" width="100%" alt="Phone, PC and server work independently, in pairs and together. Offline devices are marked in red. Ten devices sync their libraries and form a mesh.">
 
 **Pair devices.** On your home network, open **Mesh → ＋** on one device and show the QR code. Scan it on the other device or enter the pairing code manually. To connect over the internet, enter your server’s HTTPS address on each device.
 
@@ -122,7 +122,7 @@ You can also turn on **Download while listening**. Moving a track changes its po
 
 ## Library health
 
-<img src="MUSICH-health-en.gif" width="100%" alt="Eight library checks covering audio dropouts, duplicates, artwork, tags, unusual characters, file issues, missing lyrics and unchecked tracks.">
+<img src="docs/media/MUSICH-health-en.gif" width="100%" alt="Eight library checks covering audio dropouts, duplicates, artwork, tags, unusual characters, file issues, missing lyrics and unchecked tracks.">
 
 Open **Mesh → Library health**. **Scan** reuses results for unchanged tracks. **Rescan** starts a full check.
 
@@ -139,7 +139,7 @@ When you look up artwork, tags or lyrics online, MUSICH may send the track title
 
 ## Gestures
 
-<img src="MUSICH-gestures-en.gif" width="100%" alt="MUSICH mini player, full player and queue gestures">
+<img src="docs/media/MUSICH-gestures-en.gif" width="100%" alt="MUSICH mini player, full player and queue gestures">
 
 Swipe up on the mini player to expand it or down to stop playback. Swipe right from the full player to open the queue and left to return. Swipe right on an upcoming track to remove it from the queue.
 
@@ -224,4 +224,4 @@ For now I add new songs myself. Integrations lets me compare my library with old
 
 **Thank you for supporting this project.** I never expected so many people to find a use for this little player. And the best part? Finding out I’m not the only weirdo obsessed with self-hosting ❤️
 
-<a href="https://github.com/rozev-and/Musich"><img src="MUSICH-star-en.gif" width="100%" alt="Like MUSICH? Give it a star on GitHub"></a>
+<a href="https://github.com/rozev-and/Musich"><img src="docs/media/MUSICH-star-en.gif" width="100%" alt="Like MUSICH? Give it a star on GitHub"></a>
