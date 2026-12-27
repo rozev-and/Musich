@@ -1,10 +1,12 @@
-import { Check, ChevronRight, Copy, Download, ExternalLink, Plus, RefreshCw, Search, TriangleAlert, Unlink, X } from 'lucide-react'
+import { Check, Copy, Download, ExternalLink, Plus, RefreshCw, Search, TriangleAlert, Unlink, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { t, tn, type Key } from '../i18n'
 import { api, fetchDownload, getApiBase, type CompareResult, type IntegrationStatus } from '../lib/api'
+import { isHost } from '../mode'
 import { usePick } from '../store'
 import { PlayerIcon } from './BrandIcons'
-import { TelegramTile } from './TelegramIntegration'
+import { useTelegramIntegration } from './TelegramIntegration'
+import { IntegrationCards } from './IntegrationCards'
 import { Modal } from './Dialogs'
 import { cx, IconBtn } from './ui'
 
@@ -32,9 +34,11 @@ export function Logo({ s, size }: { s: (typeof SERVICES)[number]; size?: number 
  * Интеграции: забрать из сервиса лайки и плейлисты и сравнить с библиотекой — что уже есть, чего не хватает.
  * Только чтение и сравнение, ничего не качаем
  */
-export function Integrations({ section }: { section: (title: string, children: ReactNode) => ReactNode }) {
+export function Integrations({ section }: { section?: (title: string, children: ReactNode) => ReactNode }) {
   const { toast, loadRemote } = usePick('toast', 'loadRemote')
-  const [status, setStatus] = useState<IntegrationStatus[]>([])
+  const [status, setStatus] = useState<IntegrationStatus[] | null>(null)
+  const [unavailable, setUnavailable] = useState(false)
+  const telegram = useTelegramIntegration()
   const [connecting, setConnecting] = useState<Live | null>(null)
   const [comparing, setComparing] = useState<Live | null>(null)
   const [busy, setBusy] = useState<Live | null>(null)
@@ -42,7 +46,10 @@ export function Integrations({ section }: { section: (title: string, children: R
   // статусы — здесь, а плейлисты сервисов в сайдбаре — заодно освежаем
   const load = useCallback(() => {
     void loadRemote()
-    return api<IntegrationStatus[]>('/integrations').then(setStatus, () => {})
+    return api<IntegrationStatus[]>('/integrations').then(data => {
+      setStatus(data)
+      setUnavailable(false)
+    }, () => setUnavailable(true))
   }, [loadRemote])
   useEffect(() => {
     void load()
@@ -60,56 +67,53 @@ export function Integrations({ section }: { section: (title: string, children: R
     void load()
   }
   const disconnect = async (s: Live) => {
-    await api(`/integrations/${s}`, { method: 'DELETE' }).catch(() => {})
-    void load()
+    try {
+      await api(`/integrations/${s}`, { method: 'DELETE' })
+      await load()
+    } catch (e) { toast((e as Error).message, 'error') }
   }
 
+  const items = SERVICES.map(s => {
+    const st = status?.find(x => x.service === s.id)
+    return {
+      id: s.id,
+      title: t(s.name),
+      connected: !!st?.connected,
+      loading: !status && !unavailable,
+      unavailable,
+      retry: load,
+      connect: () => setConnecting(s.id),
+      account: st?.account,
+      hint: st?.connected && st.total !== undefined ? t('int.haveOf', { n: st.total - (st.missing ?? 0), total: st.total }) : undefined,
+      error: st?.error,
+      actions: (
+        <>
+          <button onClick={() => setComparing(s.id)} disabled={!st?.syncedAt} className={cx(pill, 'flex-1 bg-sel px-3 text-on-sel')}>
+            {t('int.compare')}
+          </button>
+          {/* Яндекс и VK: ещё ссылка, вход или список */}
+          {(s.id === 'yandex' || s.id === 'vk') && (
+            <IconBtn title={t('int.addMore')} onClick={() => setConnecting(s.id)} className="h-8 w-8 text-muted">
+              <Plus size={15} />
+            </IconBtn>
+          )}
+          {st?.canSync && (
+            <IconBtn title={t('int.refresh')} onClick={() => void sync(s.id)} className="h-8 w-8 text-muted">
+              <RefreshCw size={14} className={cx(busy === s.id && 'animate-spin')} />
+            </IconBtn>
+          )}
+          <IconBtn title={t('int.disconnect')} onClick={() => void disconnect(s.id)} className="h-8 w-8 text-muted hover:text-red">
+            <Unlink size={14} />
+          </IconBtn>
+        </>
+      ),
+    }
+  })
+  const cards = <IntegrationCards items={[...items, telegram]} />
   return (
     <>
-      {section(
-        t('acc.integrations'),
-        <>
-          <p className="-mt-1 text-xs text-muted">{t('acc.integrationsHint')}</p>
-          {/* строками, как сервисы прослушиваний ниже: значок, название, состояние. Не подключён — нажал и подключаешь;
-              подключён — нажал и под строкой действия */}
-          <div>
-            {SERVICES.map((s) => {
-              const st = status.find((x) => x.service === s.id)
-              return (
-                <IntRow
-                  key={s.id}
-                  icon={<PlayerIcon id={s.id} size={36} />}
-                  title={t(s.name)}
-                  connected={!!st?.connected}
-                  hint={st?.connected ? [st.account, st.total !== undefined && t('int.missingOf', { n: st.missing ?? 0, total: st.total })].filter(Boolean).join(' · ') : undefined}
-                  error={st?.error}
-                  onConnect={() => setConnecting(s.id)}
-                >
-                  <button onClick={() => setComparing(s.id)} disabled={!st?.syncedAt} className={cx(pill, 'flex-1 bg-sel px-3 text-on-sel')}>
-                    {t('int.compare')}
-                  </button>
-                  {/* Яндекс и VK: ещё ссылка, вход или список */}
-                  {(s.id === 'yandex' || s.id === 'vk') && (
-                    <IconBtn title={t('int.addMore')} onClick={() => setConnecting(s.id)} className="h-8 w-8 text-muted">
-                      <Plus size={15} />
-                    </IconBtn>
-                  )}
-                  {st?.canSync && (
-                    <IconBtn title={t('int.refresh')} onClick={() => void sync(s.id)} className="h-8 w-8 text-muted">
-                      <RefreshCw size={14} className={cx(busy === s.id && 'animate-spin')} />
-                    </IconBtn>
-                  )}
-                  <IconBtn title={t('int.disconnect')} onClick={() => void disconnect(s.id)} className="h-8 w-8 text-muted hover:text-red">
-                    <Unlink size={14} />
-                  </IconBtn>
-                </IntRow>
-              )
-            })}
-            {/* Telegram — не список для сравнения, а музыка файлами: своя строка */}
-            <TelegramTile />
-          </div>
-        </>,
-      )}
+      {section ? section(t('acc.integrations'), cards) : cards}
+      {telegram.dialog}
       {(connecting === 'yandex' || connecting === 'vk') && (
         <ListDialog
           service={connecting}
@@ -123,7 +127,7 @@ export function Integrations({ section }: { section: (title: string, children: R
       {(connecting === 'spotify' || connecting === 'youtube') && (
         <ConnectDialog
           service={connecting}
-          configured={!!status.find((x) => x.service === connecting)?.configured}
+          configured={!!status?.find((x) => x.service === connecting)?.configured}
           onClose={() => setConnecting(null)}
           onConnected={() => {
             setConnecting(null)
@@ -136,33 +140,8 @@ export function Integrations({ section }: { section: (title: string, children: R
   )
 }
 
-/**
- * Строка сервиса — как строки ListenBrainz и Last.fm: значок, название (под ним — аккаунт), справа состояние и стрелка.
- * Не подключён — нажатие открывает подключение; подключён — раскрывает под строкой его действия (children)
- */
-export function IntRow({ icon, title, connected, hint, error, onConnect, children }: { icon: ReactNode; title: string; connected: boolean; hint?: string; error?: string; onConnect: () => void; children: ReactNode }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="border-b border-line last:border-0">
-      <button onClick={() => (connected ? setOpen((o) => !o) : onConnect())} className="group flex w-full items-center gap-3 py-4 text-start">
-        {icon}
-        <span className="min-w-0 flex-1">
-          <span className="block text-[15px]">{title}</span>
-          {hint && <span className="block truncate text-xs text-muted">{hint}</span>}
-          {error && <span className="block truncate text-xs text-red">{error}</span>}
-        </span>
-        <span className={cx('shrink-0 text-xs', connected ? 'text-fg' : 'text-muted')}>{connected ? t('scr.on') : t('acc.connect')}</span>
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-card-3 text-muted transition-colors group-hover:text-fg">
-          <ChevronRight size={16} className={cx('transition-transform rtl:rotate-180', open && 'rotate-90 rtl:rotate-90')} />
-        </span>
-      </button>
-      {connected && open && <div className="-mt-1 flex items-center gap-1 pb-4">{children}</div>}
-    </div>
-  )
-}
-
 /** Адрес возврата из Spotify: Spotify пускает http только на 127.0.0.1, не на localhost */
-const spotifyRedirect = () => `${location.origin.replace('//localhost', '//127.0.0.1')}/api/integrations/spotify/callback`
+const spotifyRedirect = () => `${(isHost ? location.origin : getApiBase()).replace(/^(https?:\/\/)localhost(?=[:/]|$)/, (_, scheme) => scheme + '127.0.0.1')}/api/integrations/spotify/callback`
 
 function Step({ n, children }: { n: number; children: ReactNode }) {
   return (
@@ -180,23 +159,25 @@ function ConnectDialog({ service, configured, onClose, onConnected }: { service:
   const [secret, setSecret] = useState('')
   const [code, setCode] = useState<{ userCode: string; verificationUrl: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [spotifyUrl, setSpotifyUrl] = useState('')
   const redirect = spotifyRedirect()
   // Spotify не примет http на чужой адрес — только 127.0.0.1 или https
   const badRedirect = service === 'spotify' && !/^https:|^http:\/\/(127\.0\.0\.1|\[::1\])[:/]/.test(redirect)
 
-  // YouTube: ждём, пока человек введёт код на google.com/device
   useEffect(() => {
-    if (!code) return
+    if (!code && !spotifyUrl) return
+    let disposed = false
     const id = setInterval(async () => {
       const st = await api<IntegrationStatus[]>('/integrations').catch(() => [])
-      const yt = st.find((x) => x.service === 'youtube')
-      if (yt?.connected) {
-        toast(t('int.connected', { name: t('svc.youtube') }), 'ok')
+      if (disposed) return
+      const status = st.find(x => x.service === service)
+      if (status?.connected) {
+        toast(t('int.connected', { name: t(service === 'spotify' ? 'svc.spotify' : 'svc.youtube') }), 'ok')
         onConnected()
-      } else if (yt?.error) toast(yt.error, 'error')
+      } else if (status?.error) toast(status.error, 'error')
     }, 3000)
-    return () => clearInterval(id)
-  }, [code, toast, onConnected])
+    return () => { disposed = true; clearInterval(id) }
+  }, [code, spotifyUrl, service, toast, onConnected])
 
   const copy = (text: string) => navigator.clipboard?.writeText(text).then(() => toast(t('acc.copied'), 'ok'))
 
@@ -205,8 +186,12 @@ function ConnectDialog({ service, configured, onClose, onConnected }: { service:
     try {
       if (clientId.trim()) await api(`/integrations/${service}/config`, { method: 'PUT', body: { clientId: clientId.trim(), ...(service === 'youtube' ? { clientSecret: secret.trim() } : {}) } })
       if (service === 'spotify') {
-        const { url } = await api<{ url: string }>('/integrations/spotify/start', { method: 'POST', body: { redirectUri: redirect, origin: location.origin } })
-        location.href = url // Spotify вернёт обратно на наш адрес
+        const { url } = await api<{ url: string }>('/integrations/spotify/start', { method: 'POST', body: { redirectUri: redirect, origin: isHost ? location.origin : getApiBase() } })
+        if (isHost) location.href = url
+        else if (new URL(url).origin === 'https://accounts.spotify.com') {
+          setSpotifyUrl(url)
+          window.open(url, '_blank', 'noopener,noreferrer')
+        } else throw Error(t('int.spHttps'))
         return
       }
       setCode(await api<{ userCode: string; verificationUrl: string }>('/integrations/youtube/start', { method: 'POST' }))
@@ -228,7 +213,11 @@ function ConnectDialog({ service, configured, onClose, onConnected }: { service:
       </div>
       <p className="mb-4 text-xs text-muted">{t('int.why')}</p>
 
-      {code ? (
+      {spotifyUrl ? (
+        <a href={spotifyUrl} target="_blank" rel="noreferrer" className="flex items-center justify-center gap-2 rounded-full bg-sel py-3 text-on-sel">
+          {t('int.signInSpotify')} <ExternalLink size={16} />
+        </a>
+      ) : code ? (
         <div className="flex flex-col items-center gap-3 py-4 text-center">
           <div className="text-sm text-muted">{t('int.enterCode')}</div>
           <button onClick={() => copy(code.userCode)} className="font-mono text-4xl tracking-widest" title={t('acc.copy')}>
@@ -289,7 +278,7 @@ function ConnectDialog({ service, configured, onClose, onConnected }: { service:
             <button onClick={onClose} className="flex-1 rounded-full py-3 text-sm text-muted hover:text-fg">
               {t('common.cancel')}
             </button>
-            <button onClick={() => void go()} disabled={!ready || busy} className="flex-1 rounded-full bg-sel py-3 text-sm text-on-sel disabled:opacity-40">
+            <button onClick={() => void go()} disabled={!ready || busy || badRedirect} className="flex-1 rounded-full bg-sel py-3 text-sm text-on-sel disabled:opacity-40">
               {t(service === 'spotify' ? 'int.signInSpotify' : 'int.getCode')}
             </button>
           </div>
@@ -306,9 +295,22 @@ function CompareDialog({ service, onClose }: { service: Live; onClose: () => voi
   const [tab, setTab] = useState<'missing' | 'have'>('missing')
   const [source, setSource] = useState<string>('') // '' — всё, '♥' — лайки, иначе имя плейлиста
   const [q, setQ] = useState('')
+  const [failed, setFailed] = useState(false)
+  const [attempt, retry] = useState(0)
   useEffect(() => {
-    api<CompareResult>(`/integrations/${service}/compare`).then(setData, (e: Error) => toast(e.message, 'error'))
-  }, [service, toast])
+    const controller = new AbortController()
+    setData(null)
+    setFailed(false)
+    api<CompareResult>(`/integrations/${service}/compare`, { signal: controller.signal }).then(
+      result => { if (!controller.signal.aborted) setData(result) },
+      (e: Error) => {
+        if (controller.signal.aborted) return
+        setFailed(true)
+        toast(e.message, 'error')
+      },
+    )
+    return () => controller.abort()
+  }, [service, toast, attempt])
 
   const inSource = useMemo(
     () => (data?.tracks ?? []).filter((x) => !source || (source === '♥' ? x.liked : x.lists.includes(source))),
@@ -330,7 +332,9 @@ function CompareDialog({ service, onClose }: { service: Live; onClose: () => voi
           <X size={18} />
         </IconBtn>
       </div>
-      {!data ? (
+      {failed ? (
+        <button className="w-full rounded-full bg-sel py-3 text-on-sel" onClick={() => retry(n => n + 1)}>{t('zip.retry')}</button>
+      ) : !data ? (
         <div className="py-10 text-center text-sm text-muted">…</div>
       ) : (
         <>

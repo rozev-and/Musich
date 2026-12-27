@@ -1,5 +1,8 @@
+import { PlayerInfo, TrackTitle } from './TrackTitle'
 import { ChevronUp, Heart, Pause, Play, Repeat, Shuffle, SkipBack, SkipForward } from 'lucide-react'
 import { BufferRing } from './BufferRing'
+import { PanelGlass } from './PanelGlass'
+import { usePhoneLayout } from '../lib/usePhoneLayout'
 import { useEffect, useRef, useState, type PointerEvent, type MouseEvent } from 'react'
 import { SleepButton, SoundButton, VolumeControl } from './PlayerExtras'
 import { trackCover } from '../lib/covers'
@@ -60,19 +63,6 @@ function useSwipe(h: { left: () => void; right: () => void; up: () => void }) {
   }
 }
 
-/** Узкий экран (телефон): мини-плеер — карусель карточек */
-function useNarrow() {
-  const q = '(max-width: 767px)'
-  const [narrow, setNarrow] = useState(() => matchMedia(q).matches)
-  useEffect(() => {
-    const m = matchMedia(q)
-    const update = () => setNarrow(m.matches)
-    m.addEventListener('change', update)
-    return () => m.removeEventListener('change', update)
-  }, [])
-  return narrow
-}
-
 const GAP = 12 // зазор между карточками, px
 
 /** Карточка трека в мини-плеере. live — настоящая (кнопки работают, полоска идёт), иначе — соседняя, только картинка */
@@ -85,15 +75,15 @@ function MiniCard({ tr, live }: { tr: Track; live?: boolean }) {
         <button onClick={() => live && setFullPlayer(true)} title={t('player.expand')} className="shrink-0">
           <Cover seed={tr.album} src={trackCover(tr, covers)} className="h-12 w-12" rounded="rounded-xl" />
         </button>
-        <div className="min-w-0 flex-1" onClick={() => live && setFullPlayer(true)}>
-          <div className="truncate text-[15px] font-medium">{tr.title}</div>
+        <PlayerInfo track={tr} className="min-w-0 flex-1" expand={() => live && setFullPlayer(true)}>
+          <div className="truncate text-[15px] font-medium"><TrackTitle track={tr} player /></div>
           <div className="flex items-center gap-2 text-xs text-muted">
             {!isHost && <StatusMark status={tr.status} progress={tr.progress} />}
             <span className="truncate">{tr.artist}</span>
           </div>
-        </div>
+        </PlayerInfo>
         <IconBtn title={t('common.like')} active={tr.liked} onClick={() => live && toggleLike(tr.id)} className="shrink-0">
-          <Heart size={17} strokeWidth={1.6} fill={tr.liked ? 'currentColor' : 'none'} />
+          <Heart size={23} strokeWidth={1.7} fill={tr.liked ? 'currentColor' : 'none'} />
         </IconBtn>
         <button
           onClick={() => live && toggle()}
@@ -105,7 +95,9 @@ function MiniCard({ tr, live }: { tr: Track; live?: boolean }) {
         </button>
       </div>
       {live ? (
-        <PosSeek className="flex-1" duration={tr.duration} />
+        <div className="flex-1" onPointerDown={(e) => e.stopPropagation()}>
+          <PosSeek duration={tr.duration} />
+        </div>
       ) : (
         <div className="h-5" />
       )}
@@ -116,10 +108,10 @@ function MiniCard({ tr, live }: { tr: Track; live?: boolean }) {
 /**
  * Мини-плеер на телефоне. Тянешь карточку вбок — она едет за пальцем, следом едет карточка соседнего трека;
  * отпустил дальше трети (или быстро щёлкнул) — доезжают, и соседняя становится текущей без второй анимации.
- * Вверх — большой плеер. Трек сменился кнопкой или сам — карточка уезжает в ту же сторону, новая въезжает
+ * Вверх — большой плеер, вниз — остановить и скрыть.
  */
 function PhoneMini({ cur }: { cur: Track }) {
-  const s = usePick('tracks', 'history', 'setFullPlayer', 'next', 'prevTrack')
+  const s = usePick('tracks', 'history', 'setFullPlayer', 'next', 'prevTrack', 'stopPlayback')
   const nextId = useStore((st) => upcoming(st, 1)[0])
   const prevIdv = useStore(previousId)
   const nextT = s.tracks.find((x) => x.id === nextId && x.id !== cur.id)
@@ -130,6 +122,7 @@ function PhoneMini({ cur }: { cur: Track }) {
   const moved = useRef(false)
   const swiped = useRef(false)
   const [dx, setDx] = useState(0)
+  const [dy, setDy] = useState(0)
   const [ms, setMs] = useState(0)
   const [turn, setTurn] = useState<{ old: Track; dir: 1 | -1 } | null>(null)
 
@@ -153,10 +146,11 @@ function PhoneMini({ cur }: { cur: Track }) {
   const back = () => {
     setMs(200)
     setDx(0)
+    setDy(0)
   }
   const handlers = {
     onPointerDown: (e: PointerEvent) => {
-      if (e.pointerType !== 'touch') return
+      if (e.pointerType !== 'touch' || !e.isPrimary) return
       start.current = { x: e.clientX, y: e.clientY, id: e.pointerId, t: e.timeStamp }
       mode.current = 'idle'
       moved.current = false
@@ -171,6 +165,7 @@ function PhoneMini({ cur }: { cur: Track }) {
         mode.current = Math.abs(x) > Math.abs(y) ? 'h' : 'v'
         moved.current = true
       }
+      if (mode.current === 'v') return setDy(Math.max(0, y))
       if (mode.current !== 'h') return
       const blocked = (x < 0 && !nextT) || (x > 0 && !prevT)
       setDx(blocked ? x / 4 : x)
@@ -182,7 +177,11 @@ function PhoneMini({ cur }: { cur: Track }) {
       const x = e.clientX - st.x
       const y = e.clientY - st.y
       if (mode.current === 'v') {
-        if (y < -50) s.setFullPlayer(true)
+        if (y > 52) s.stopPlayback()
+        else {
+          back()
+          if (y < -50) s.setFullPlayer(true)
+        }
         return
       }
       if (mode.current !== 'h') return
@@ -212,8 +211,8 @@ function PhoneMini({ cur }: { cur: Track }) {
   }
 
   return (
-    <div ref={box} {...handlers} className="relative touch-pan-y select-none">
-      <div className="relative" style={{ transform: `translateX(${dx}px)`, transition: ms ? `transform ${ms}ms cubic-bezier(.2,.8,.2,1)` : 'none' }}>
+    <div ref={box} {...handlers} className="relative touch-none select-none">
+      <div className="relative" style={{ transform: `translate(${dx}px, ${dy}px)`, transition: ms ? `transform ${ms}ms cubic-bezier(.2,.8,.2,1)` : 'none' }}>
         {turn && (
           <div className={cx('pointer-events-none absolute inset-0', turn.dir > 0 ? 'card-out-next' : 'card-out-prev')}>
             <MiniCard tr={turn.old} />
@@ -244,7 +243,7 @@ export function PlayerBar() {
   )
   const cur = useStore(selectCurrent)
   const swipe = useSwipe({ left: next, right: prev, up: () => setFullPlayer(true) })
-  const narrow = useNarrow()
+  const narrow = usePhoneLayout()
 
   // ничего не играет — плеера нет совсем; появляется вместе с первым треком
   if (!cur) return null
@@ -255,7 +254,8 @@ export function PlayerBar() {
 
   return (
     // rise — въезжает снизу, когда появляется (смена трека его не пересоздаёт)
-    <div className="widget float rise flex flex-col gap-1 px-4 py-3 md:flex-row md:items-center md:gap-4 md:px-5">
+    <div data-glass-host="" className="widget float rise flex flex-col gap-1 px-4 py-3 md:flex-row md:items-center md:gap-4 md:px-5">
+      <PanelGlass />
       {/* трек; на телефоне его можно смахнуть — палец едет, строка едет следом */}
       <div
         {...swipe.handlers}
@@ -269,13 +269,13 @@ export function PlayerBar() {
             <ChevronUp size={18} />
           </span>
         </button>
-        <div className="min-w-0 flex-1 cursor-pointer" onClick={() => setFullPlayer(true)}>
-          <div className="truncate text-[15px] font-medium">{cur.title}</div>
+        <PlayerInfo track={cur} className="min-w-0 flex-1 cursor-pointer" expand={() => setFullPlayer(true)}>
+          <div className="truncate text-[15px] font-medium"><TrackTitle track={cur} player /></div>
           <div className="flex items-center gap-2 text-xs text-muted">
             {!isHost && <StatusMark status={cur.status} progress={cur.progress} />}
             <span className="truncate">{cur.artist}</span>
           </div>
-        </div>
+        </PlayerInfo>
         <IconBtn title={t('common.like')} active={cur.liked} onClick={() => toggleLike(cur.id)} className="shrink-0">
           <Heart size={17} strokeWidth={1.6} fill={cur.liked ? 'currentColor' : 'none'} />
         </IconBtn>
@@ -316,11 +316,11 @@ export function PlayerBar() {
           </IconBtn>
         </div>
         <div className="flex min-w-0 items-center gap-3">
-          <span className="hidden w-9 shrink-0 text-end font-mono text-[11px] text-muted md:inline">
+          <span className="hidden w-9 shrink-0 text-end font-number-detail text-[11px] text-muted md:inline">
             <PosTime />
           </span>
           <PosSeek className="flex-1" duration={cur.duration} />
-          <span className="hidden w-9 shrink-0 font-mono text-[11px] text-muted md:inline">{fmtTime(cur.duration)}</span>
+          <span className="hidden w-9 shrink-0 font-number-detail text-[11px] text-muted md:inline">{fmtTime(cur.duration)}</span>
         </div>
       </div>
 

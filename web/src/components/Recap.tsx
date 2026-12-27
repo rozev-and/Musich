@@ -115,7 +115,7 @@ export function Recap({ plays, tracks }: { plays: Play[]; tracks: Track[] }) {
           onClick={() => onPick?.(x)}
           className="flex w-full min-w-0 items-center gap-3 rounded-xl px-1 py-1.5 text-start transition-colors hover:bg-card-2"
         >
-          <span className="w-4 shrink-0 font-dot text-sm font-black text-muted">{i + 1}</span>
+          <span className="w-4 shrink-0 font-number text-sm font-black text-muted">{i + 1}</span>
           {x.track && <Cover seed={x.track.album} src={trackCover(x.track, covers)} className="h-9 w-9" rounded="rounded-lg" />}
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm">{x.label}</span>
@@ -165,7 +165,7 @@ export function Recap({ plays, tracks }: { plays: Play[]; tracks: Track[] }) {
               [r.when, tx('recap.when')],
             ].map(([big, small], i) => (
               <div key={i} className="min-w-0 rounded-2xl bg-card-2 p-3">
-                <div className={cx('truncate font-black', i === 3 ? 'text-base' : 'font-dot text-3xl')}>{big}</div>
+                <div className={cx('truncate font-black', i === 3 ? 'text-base' : 'font-number text-3xl')}>{big}</div>
                 <div className="truncate text-xs text-muted">{small}</div>
               </div>
             ))}

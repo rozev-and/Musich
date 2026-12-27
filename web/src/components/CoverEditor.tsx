@@ -178,7 +178,7 @@ function Editor({ edit }: { edit: CoverEdit }) {
           <button
             onClick={() => {
               close()
-              void embedAlbumCover(edit.key.slice(edit.key.indexOf(':') + 1))
+              void embedAlbumCover(edit.key.slice(edit.key.indexOf(':') + 1), edit.trackIds)
             }}
             className="flex items-center justify-center gap-2 rounded-full bg-card-3 py-2.5 text-sm hover:bg-card-2"
           >
@@ -200,7 +200,7 @@ function Editor({ edit }: { edit: CoverEdit }) {
         </button>
         <button
           disabled={pending === undefined}
-          onClick={() => setCover(edit.key, pending ?? null)}
+          onClick={() => setCover(edit.key, pending ?? null, edit.trackIds)}
           className="flex-1 rounded-full bg-sel py-3 text-sm text-on-sel disabled:opacity-40"
         >
           {t('common.save')}

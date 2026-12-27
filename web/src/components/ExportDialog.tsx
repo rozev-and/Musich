@@ -1,7 +1,8 @@
 import { Download, X } from 'lucide-react'
 import { useState } from 'react'
 import { fmtSize, t } from '../i18n'
-import { downloadUrl, startDownload } from '../lib/api'
+import { beginExport, dismissExport, retryExport, useExportTask } from '../lib/exportTask'
+import { fmtTime } from '../lib/format'
 import { usePick } from '../store'
 import { Modal } from './Dialogs'
 import { cx, IconBtn } from './ui'
@@ -13,7 +14,9 @@ type Lists = 'none' | 'copies' | 'm3u'
  * папками с копиями или .m3u8 со ссылками на общую папку треков. Архив собирает сервер потоком
  */
 export function ExportDialog({ onClose }: { onClose: () => void }) {
-  const { tracks, playlists } = usePick('tracks', 'playlists')
+  const { tracks, playlists, toast } = usePick('tracks', 'playlists','toast')
+  const [busy, setBusy] = useState(false)
+  const task = useExportTask()
   const [all, setAll] = useState(true)
   const [albums, setAlbums] = useState(false)
   const [lists, setLists] = useState<Lists>('none')
@@ -28,17 +31,20 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     (lists === 'm3u' && !all ? sum(new Set(listIds.flat())) : 0)
   const empty = !all && !albums && lists === 'none'
 
-  const go = () => {
-    startDownload(
-      downloadUrl('/export', {
-        tracks: all ? '1' : '0',
-        albums: albums ? '1' : '0',
-        playlists: lists,
-        names: JSON.stringify({ tracks: t('exp.dirTracks'), albums: t('exp.dirAlbums'), playlists: t('exp.dirPlaylists'), liked: t('exp.dirLiked') }),
-      }),
-    )
-    onClose()
+  const go = async () => {
+    setBusy(true)
+    try {
+      await beginExport({
+        tracks: all, albums, playlists: lists,
+        names: { tracks: t('exp.dirTracks'), albums: t('exp.dirAlbums'), playlists: t('exp.dirPlaylists'), liked: t('exp.dirLiked') },
+      })
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === 'AbortError')) toast(t('zip.failed'),'error')
+    } finally { setBusy(false) }
   }
+  if (task) return <Modal onClose={onClose} footer={<button className="w-full rounded-full bg-sel p-3 text-on-sel" onClick={onClose}>{t('common.close')}</button>}>
+    <ExportProgress />
+  </Modal>
 
   const chip = (on: boolean, label: string, onClick: () => void) => (
     <button
@@ -91,7 +97,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         </button>
         <button
           onClick={go}
-          disabled={empty}
+          disabled={empty || busy}
           className="flex flex-1 items-center justify-center gap-2 rounded-full bg-sel py-3 text-sm text-on-sel disabled:opacity-40"
         >
           <Download size={15} /> {t('exp.download')}
@@ -99,4 +105,35 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       </div>
     </Modal>
   )
+}
+
+export function ExportProgress() {
+  const task = useExportTask()
+  if (!task) return null
+  const {phase,stage,size,bytes,sent,checked,total,speed,missing} = task
+  const check = phase === 'check'
+  const value = check ? checked : phase === 'pack' ? bytes : sent
+  const max = check ? total : size
+  const percent = max ? Math.min(100, Math.floor(100*value/max)) : 0
+  const finished = stage === 'done' || stage === 'failed'
+  const title = stage === 'prepare' ? t(check ? 'zip.check':'zip.pack')
+    : stage === 'failed' && task.error === 'space' ? t('zip.space')
+    : stage === 'browser' ? t('zip.ready') : t(`zip.${stage}`)
+  return <section className="flex min-w-0 flex-col gap-2 rounded-2xl bg-card-2 p-4 text-sm">
+    <div className="flex items-center justify-between gap-2"><span className="font-medium">{title}</span>
+      {max>0 && stage!=='failed' && <span className="font-mono">{percent}%</span>}
+    </div>
+    {!finished && <progress aria-label={title} className="h-1.5 w-full accent-[var(--sel)]" max={max || 1} value={max ? value : undefined}/>}
+    <div className="flex flex-wrap gap-2 text-xs text-muted">
+      {check ? <span>{checked} / {total}</span> : max>0 && <span>{fmtSize(value/1048576)} / {fmtSize(max/1048576)}</span>}
+      {stage==='saving' && !!speed && <span>{(speed/1048576).toFixed(1)} {t('zip.rate')} · {t('zip.eta')} {fmtTime((size-sent)/speed)}</span>}
+      {missing>0 && <span>{t('zip.missing')} · {missing}</span>}
+    </div>
+    {stage==='browser' && <span className="text-xs text-muted">{t('zip.browser')}</span>}
+    {task.path && <span className="select-text break-all text-xs text-muted">{task.path}</span>}
+    <div className="flex justify-end gap-2">
+      {stage==='waiting' && !task.download && <button className="rounded-full bg-sel px-4 py-2 text-on-sel" onClick={retryExport}>{t('zip.retry')}</button>}
+      <button className="rounded-full bg-card-3 px-4 py-2" onClick={dismissExport}>{t(finished || (stage==='browser' && sent===size) ? 'common.done':'common.cancel')}</button>
+    </div>
+  </section>
 }

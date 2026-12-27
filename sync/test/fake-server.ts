@@ -131,9 +131,9 @@ export class FakeServer {
       return send(204)
     }
 
-    if (method === 'HEAD' && (m = p.match(/^\/api\/tracks\/by-hash\/([^/]+)$/))) {
-      res.statusCode = this.tracks.get(m[1]!)?.track.status === 'available' ? 200 : 404
-      return void res.end()
+    if ((method === 'GET' || method === 'HEAD') && (m = p.match(/^\/api\/tracks\/by-hash\/([^/]+)$/))) {
+      const track = [...this.tracks.values()].find(({ track }) => (track.hash ?? track.id) === m![1])?.track
+      return track?.status === 'available' ? send(200, track) : send(404, { error: 'not_found', message: 'no track' })
     }
     if (method === 'POST' && p === '/api/tracks') {
       const body = await readBody(req)

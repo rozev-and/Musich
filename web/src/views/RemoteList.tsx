@@ -1,7 +1,8 @@
-import { ArrowLeft, Check, ListFilter, ListPlus, Play, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Check, ListFilter, ListPlus, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { PhoneSheet } from '../components/CollectionControls'
 import { Logo, SERVICES } from '../components/Integrations'
+import { ListRandomButton } from '../components/ListRandomButton'
 import { TrackRow } from '../components/TrackRow'
 import { cx } from '../components/ui'
 import { fmtAgo, t, tn, type Key } from '../i18n'
@@ -22,7 +23,7 @@ const SHOW: { id: Show; label: Key }[] = [
  * их можно играть; чего нет — бледными строками с обложкой сервиса в том же порядке. Можно оставить только то или другое
  */
 export function RemoteListPage() {
-  const { remote, remoteList, tracks, play, syncRemote, toast, setView, setAlbumsTab, loadRemote } = usePick('remote', 'remoteList', 'tracks', 'play', 'syncRemote', 'toast', 'setView', 'setAlbumsTab', 'loadRemote')
+  const { remote, remoteList, tracks, syncRemote, toast, setView, setAlbumsTab, loadRemote } = usePick('remote', 'remoteList', 'tracks', 'syncRemote', 'toast', 'setView', 'setAlbumsTab', 'loadRemote')
   const [show, setShow] = useState<Show>('all')
   const [filterOpen, setFilterOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -96,17 +97,9 @@ export function RemoteListPage() {
             </div>
           </div>
         </div>
-      {/* играть — круглой кнопкой; справа обновить и фильтр. Сколько есть и что показывать — в окне фильтра */}
+      {/* Случайный трек из видимых совпадений; справа обновление и фильтр. */}
       <div className="flex items-center gap-2">
-        <button
-          onClick={() => queue[0] && play(queue[0], queue, name)}
-          disabled={!queue.length}
-          title={t('int.playHave')}
-          aria-label={t('int.playHave')}
-          className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-sel-page text-on-sel-page transition-transform active:scale-95 disabled:opacity-40"
-        >
-          <Play size={18} fill="currentColor" />
-        </button>
+        <ListRandomButton ids={show === 'missing' ? [] : queue} source={name} />
         {/* что из списка есть в библиотеке — своим плейлистом в MUSICH */}
         <button
           onClick={() => queue.length && useStore.getState().openPlaylistEditor({ mode: 'create', addIds: queue, name })}
@@ -164,7 +157,7 @@ export function RemoteListPage() {
       )}
 
       {/* строки — прямо на странице, как в альбоме: без отдельного блока, на телефоне до краёв экрана */}
-      <div className="-mx-4 sm:mx-0">
+      <div className="-mx-2 sm:mx-0">
         {items.map((x, i) => {
           const t0 = local[i]
           if (t0) return show === 'missing' ? null : <TrackRow key={x.id} t={t0} i={i} queue={queue} source={name} />

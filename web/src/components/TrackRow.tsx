@@ -1,15 +1,17 @@
+import { TrackTitle } from './TrackTitle'
+import { showImport, useImportChoice } from '../lib/importChoice'
 import { Circle, CircleCheck, CloudDownload, Ellipsis, GripVertical, Heart, ListPlus, Trash, X } from 'lucide-react'
 import { useRef, useState, memo, type CSSProperties, type ReactNode } from 'react'
 import { ArtistLinks } from './ArtistLinks'
 import { menuPosition, TrackMenu } from './FullPlayer'
-import { isHost } from '../mode'
+import { isDesktop, isHost } from '../mode'
 import { trackCover } from '../lib/covers'
 import { fmtSize, getLang, t as tx } from '../i18n'
 import { fmtTime } from '../lib/format'
-import { DRAG_TRACKS, usePick, useStore } from '../store'
+import { canPlay, DRAG_TRACKS, usePick, useStore } from '../store'
 import { useProgress } from '../lib/pos'
 import type { Track } from '../types'
-import { Cover, cx, DotBar, Eq, IconBtn, StatusMark } from './ui'
+import { Cover, cx, Eq, IconBtn, StatusMark } from './ui'
 
 const DRAG_INDEX = 'application/x-musich-index'
 
@@ -25,10 +27,12 @@ function TrackRowComponent({
   extra,
   reorder,
   no,
+  eqOnCover,
 }: {
   t: Track
   i: number
   no?: string
+  eqOnCover?: boolean
   queue: string[] | null
   source?: string
   extra?: ReactNode
@@ -44,11 +48,12 @@ function TrackRowComponent({
   const cols = useStore((s) => s.ui.cols)
   // проценты загрузки — из своего маленького стора (lib/pos.ts), в списке треков только начало и конец
   const progress = useProgress((p) => p[t.id]) ?? t.progress
-  const unavailable = useStore((s) => !isHost && s.conn !== 'online' && t.status !== 'synced')
+  const unavailable = useStore((s) => !canPlay(s, t.id))
   const { play, download, askDelete, toggleLike, openScope, toggleSelect } = useStore.getState()
   const [dropHint, setDropHint] = useState<'above' | 'below' | null>(null)
   const [menu, setMenu] = useState<CSSProperties | null>(null)
   const moreRef = useRef<HTMLSpanElement>(null)
+  const waiting = useImportChoice(s => t.status === 'uploading' && s.rows.some(r => r.key === t.id))
   const moving = t.status === 'uploading' || t.status === 'downloading'
 
   return (
@@ -87,7 +92,7 @@ function TrackRowComponent({
             { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' },
           )
         }
-        play(t.id, queue, source)
+        play(t.id, queue, source, i)
       }}
       className={cx(
         'row-lazy group relative flex cursor-pointer items-center gap-3.5 px-4 py-2.5 transition-colors hover:bg-card-2 sm:gap-3 sm:rounded-2xl sm:px-3 sm:py-2',
@@ -106,7 +111,7 @@ function TrackRowComponent({
       <button
         onClick={() => toggleSelect(t.id)}
         title={isSelected ? tx('row.deselect') : tx('row.select')}
-        className={cx('hidden shrink-0 justify-center font-mono text-xs text-muted sm:flex', no !== undefined ? 'w-10' : 'w-6')}
+        className={cx('hidden shrink-0 justify-center font-number-detail text-xs text-muted', (isHost || isDesktop || no === undefined || selecting) && 'sm:flex', no !== undefined ? 'w-10' : 'w-6')}
       >
         {isSelected ? (
           <CircleCheck size={17} className="text-fg" />
@@ -114,18 +119,25 @@ function TrackRowComponent({
           <>
             <Circle size={17} className={cx('hover:text-fg', selecting ? 'block' : 'hidden group-hover:block')} />
             {!selecting &&
-              (current ? <span className="group-hover:hidden"><Eq playing={playing} /></span> : <span className="group-hover:hidden">{no ?? String(i + 1).padStart(2, '0')}</span>)}
+              (current && !eqOnCover ? <span className="text-red group-hover:hidden"><Eq playing={playing} /></span> : <span className="group-hover:hidden">{no ?? String(i + 1).padStart(2, '0')}</span>)}
           </>
         )}
       </button>
 
-      <button onClick={() => play(t.id, queue, source)} className="shrink-0" title={tx('common.play')}>
+      <button onClick={() => play(t.id, queue, source)} className="relative shrink-0" title={tx('common.play')}>
         <Cover seed={t.album} src={cover} className="h-13 w-13 sm:h-11 sm:w-11" rounded="rounded-xl" />
+        {eqOnCover && current && (
+          <span aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center rounded-xl bg-black/50 text-white">
+            <Eq playing={playing} />
+          </span>
+        )}
       </button>
 
       <div className="min-w-0 flex-1">
-        <div className={cx('truncate text-base sm:text-[15px]', current && 'text-red')}>{t.title}</div>
-        <ArtistLinks artist={t.artist} plain={!isHost} className="text-sm text-muted sm:text-xs" />
+        <div className={cx('truncate text-base sm:text-[15px]', current && 'text-red')}><TrackTitle track={t} /></div>
+        <div className="flex min-w-0 items-center gap-1">
+          <ArtistLinks artist={t.artist} plain={!isHost} className="min-w-0 truncate text-sm text-muted sm:text-xs" />
+        </div>
       </div>
 
       {cols.album && (
@@ -136,31 +148,25 @@ function TrackRowComponent({
           {t.album}
         </button>
       )}
-      {cols.year && <span className="hidden w-10 text-end font-mono text-xs text-muted lg:block">{t.year ?? ''}</span>}
+      {cols.year && <span className="hidden w-10 text-end font-number-detail text-xs text-muted lg:block">{t.year ?? ''}</span>}
       {cols.added && (
         <span className="hidden w-20 text-end font-mono text-[11px] text-muted xl:block">
           {new Date(t.addedAt).toLocaleDateString(getLang(), { day: '2-digit', month: '2-digit', year: '2-digit' })}
         </span>
       )}
 
-      <div className="hidden w-36 md:block">
-        {moving ? (
-          <div className="flex flex-col gap-1.5">
-            <StatusMark status={t.status} progress={progress} from={t.from} withLabel />
-            <DotBar dots={16} size={3} value={(progress ?? 0) / 100} />
-          </div>
-        ) : (
-          !isHost && <StatusMark status={t.status} withLabel />
-        )}
-      </div>
-      {(!isHost || moving) && (
-        <span className="md:hidden">
-          <StatusMark status={t.status} progress={progress} from={t.from} />
+      {(!isHost || moving || waiting) && (
+        <span className="inline-flex shrink-0 items-center gap-1">
+          {waiting ? <button aria-label={tx('import.choose')} className="px-2 text-red" onClick={e => { e.stopPropagation(); showImport(t.id) }}>
+            <span className="md:hidden">?</span><span className="hidden text-xs md:inline">{tx('import.choose')}</span>
+          </button> : <>
+            <StatusMark status={t.status} progress={progress} from={t.from} />
+            {moving && <span className="hidden text-xs tabular-nums text-muted md:inline">{Math.round(progress ?? 0)}%</span>}
+          </>}
         </span>
       )}
-
       {cols.size && <span className="hidden w-14 text-end font-mono text-[11px] text-muted lg:block">{fmtSize(t.sizeMb).replace(' ', ' ')}</span>}
-      {cols.duration && <span className={cx('w-10 text-end font-mono text-xs text-muted', extra ? 'hidden sm:block' : '')}>{fmtTime(t.duration)}</span>}
+      {cols.duration && <span className={cx('w-10 text-end font-number-detail text-xs text-muted', extra ? 'hidden sm:block' : '')}>{fmtTime(t.duration)}</span>}
 
       <div className={cx('flex items-center opacity-100 transition-opacity md:group-hover:opacity-100', !menu && 'md:opacity-0')}>
         <IconBtn title={tx('common.like')} active={t.liked} onClick={() => toggleLike(t.id)} className="hidden sm:grid">
@@ -206,6 +212,7 @@ export const TrackRow = memo(
     prev.t === next.t &&
     prev.i === next.i &&
     prev.no === next.no &&
+    prev.eqOnCover === next.eqOnCover &&
     prev.reorder === next.reorder &&
     prev.queue === next.queue &&
     prev.source === next.source,

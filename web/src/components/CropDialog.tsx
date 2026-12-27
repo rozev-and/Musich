@@ -95,13 +95,23 @@ export function CropDialog({ blob, round, onDone, onCancel }: { blob: Blob; roun
   }
 
   return (
-    <Modal onClose={onCancel}>
+    <Modal onClose={onCancel} footer={
+      <div className="flex gap-2">
+        <button onClick={onCancel} className="flex-1 rounded-full bg-card-3 py-3 text-sm">
+          {t('common.cancel')}
+        </button>
+        <button onClick={done} className="flex-1 rounded-full bg-sel py-3 text-sm text-on-sel">
+          {t('common.done')}
+        </button>
+      </div>
+    }>
       <div className="mb-1 text-lg font-medium">{t('crop.title')}</div>
       <p className="mb-4 text-xs text-muted">{t('crop.hint')}</p>
       <div className="flex justify-center">
         <div
           className={cx('relative touch-none select-none overflow-hidden bg-card-3 ring-1 ring-line', round ? 'rounded-full' : 'rounded-2xl')}
           style={{ width: frame, height: frame }}
+          data-own-swipe
           onPointerDown={down}
           onPointerMove={move}
           onPointerUp={up}
@@ -133,14 +143,6 @@ export function CropDialog({ blob, round, onDone, onCancel }: { blob: Blob; roun
         />
         <button onClick={() => zoomTo(zoom * 1.2)} className="grid h-9 w-9 place-items-center rounded-full bg-card-3 text-muted" aria-label={t('crop.zoomIn')}>
           <Plus size={16} />
-        </button>
-      </div>
-      <div className="mt-5 flex gap-2">
-        <button onClick={onCancel} className="flex-1 rounded-full bg-card-3 py-3 text-sm">
-          {t('common.cancel')}
-        </button>
-        <button onClick={done} className="flex-1 rounded-full bg-sel py-3 text-sm text-on-sel">
-          {t('common.done')}
         </button>
       </div>
     </Modal>

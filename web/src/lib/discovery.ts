@@ -24,6 +24,15 @@ interface NsdResult {
 
 const Discovery = registerPlugin<{ discover(o: { timeout: number }): Promise<{ servers: NsdResult[] }> }>('Discovery')
 
+// Ищем лишь ранее подключённый ПК. Подлинность адреса проверяется ответом на зашифрованный запрос.
+let lookup: Promise<{ servers: NsdResult[] }> | undefined
+export async function meshAddress(node: string) {
+  lookup ??= Discovery.discover({ timeout: 2500 }).finally(() => { lookup = undefined })
+  const { servers } = await lookup
+  const match = servers.find((s) => s.port === 2291 && s.node === node)
+  return match && [match.host, ...(match.addr ?? '').split(',')].find((ip) => /^\d{1,3}(\.\d{1,3}){3}$/.test(ip))
+}
+
 /** Отвечает ли по адресу MUSICH — и какой (node, имя) */
 export async function hello(url: string, timeout = 1500): Promise<FoundServer | null> {
   try {
@@ -42,6 +51,7 @@ async function viaMdns(): Promise<FoundServer[]> {
   const { servers } = await Discovery.discover({ timeout: 3500 }).catch(() => ({ servers: [] as NsdResult[] }))
   const out: FoundServer[] = []
   for (const s of servers) {
+    if (s.node?.startsWith('mesh-')) continue
     const hosts = [...new Set([s.host, ...(s.addr ?? '').split(',')].map((h) => h.trim()).filter(Boolean))]
     for (const h of hosts) {
       const found = await hello(`http://${h}:${s.port}`)

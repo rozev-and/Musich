@@ -82,6 +82,7 @@ export function multipart(filename: string, data: Buffer, field = 'file') {
 }
 
 export interface TestServer {
+  mesh: Awaited<ReturnType<typeof buildApp>>['mesh']
   app: FastifyInstance
   lib: Library
   cfg: Config
@@ -108,7 +109,7 @@ export const TEST_LOGIN = 'tests'
 export async function startServer(env: Record<string, string> = {}, opts: { login?: boolean } = {}): Promise<TestServer> {
   const root = await mkdtemp(join(tmpdir(), 'musich-test-'))
   const cfg = loadConfig({ MUSIC_DIR: join(root, 'music'), DATA_DIR: join(root, 'data'), SCAN_ON_START: 'false', ...env })
-  const { app, lib, startScan } = await buildApp(cfg, { logger: false })
+  const { app, lib, startScan, mesh } = await buildApp(cfg, { logger: false })
   await app.ready()
   const rawInject = app.inject.bind(app) as FastifyInstance['inject']
   let token: string | undefined
@@ -129,6 +130,7 @@ export async function startServer(env: Record<string, string> = {}, opts: { logi
   return {
     app,
     lib,
+    mesh,
     cfg,
     root,
     token,

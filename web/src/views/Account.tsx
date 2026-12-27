@@ -1,10 +1,11 @@
-import { ArrowLeft, ChevronRight, Copy, Eye, EyeOff, ImagePlus, KeyRound, Laptop, LogOut, QrCode, RefreshCw, Server, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Copy, Eye, EyeOff, ImagePlus, KeyRound, LogOut, MoreHorizontal, QrCode, RefreshCw, Server, Trash2, X } from 'lucide-react'
 import { encode } from 'uqr'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { BrowserSessions, OtherAccess } from '../components/BrowserSessions'
 import { Avatar } from '../components/Avatar'
 import { Modal } from '../components/Dialogs'
 import { cx, IconBtn } from '../components/ui'
-import { fmtAgo, t } from '../i18n'
+import { t } from '../i18n'
 import { api, getApiBase, setMediaKey } from '../lib/api'
 import { toCoverDataUrl } from '../lib/covers'
 import { isHost } from '../mode'
@@ -146,6 +147,7 @@ function Profile() {
   const [leaving, setLeaving] = useState(false) // окно «Выйти из аккаунта?»
   const [photoMenu, setPhotoMenu] = useState(false) // нажали на аватарку: загрузить новую / убрать
   const [wiping, setWiping] = useState(false) // окно «Удалить профиль с телефона?»
+  const [menu, setMenu] = useState(false) // «три точки» в углу: выйти / удалить с телефона
   const deleteProfileHere = useStore((s) => s.deleteProfileHere)
   const file = useRef<HTMLInputElement>(null)
 
@@ -166,10 +168,15 @@ function Profile() {
     <Section
       title={t('acc.profile')}
       action={
-        // выход — иконкой в углу, с подтверждением. Без сервера — на стартовый экран, музыка остаётся на телефоне
-        (
+        // телефон: «три точки» — меню «Выйти из аккаунта» / «Удалить профиль с телефона», оба с подтверждением.
+        // Веб на сервере: удалять с телефона нечего — сразу выход
+        isHost ? (
           <IconBtn title={t('acc.logout')} onClick={() => setLeaving(true)} className="-my-3 -me-2 h-11 w-11 bg-card-3 text-ink hover:text-red">
             <LogOut size={20} />
+          </IconBtn>
+        ) : (
+          <IconBtn title={t('common.more')} onClick={() => setMenu(true)} className="-my-3 -me-2 h-11 w-11 bg-card-3 text-ink">
+            <MoreHorizontal size={20} />
           </IconBtn>
         )
       }
@@ -253,11 +260,31 @@ function Profile() {
           </div>
         </Modal>
       )}
-      {/* телефон: стереть этот профиль с телефона целиком — тихой ссылкой внизу, с подтверждением */}
-      {!isHost && (
-        <button onClick={() => setWiping(true)} className="self-start text-xs text-muted hover:text-red">
-          {t('acc.deleteHere')}
-        </button>
+      {/* меню «три точки»: выйти или стереть этот профиль с телефона целиком */}
+      {menu && (
+        <Modal onClose={() => setMenu(false)}>
+          <div className="mb-3 text-lg font-medium">{t('acc.profile')}</div>
+          <div className="flex flex-col gap-1">
+            <button
+              onClick={() => {
+                setMenu(false)
+                setLeaving(true)
+              }}
+              className="flex items-center gap-3 rounded-2xl px-4 py-3 text-start text-[15px] hover:bg-card-2"
+            >
+              <LogOut size={18} strokeWidth={1.6} /> {t('acc.logout')}
+            </button>
+            <button
+              onClick={() => {
+                setMenu(false)
+                setWiping(true)
+              }}
+              className="flex items-center gap-3 rounded-2xl px-4 py-3 text-start text-[15px] text-red hover:bg-card-2"
+            >
+              <Trash2 size={18} strokeWidth={1.6} /> {t('acc.deleteHere')}
+            </button>
+          </div>
+        </Modal>
       )}
       {wiping && (
         <Modal onClose={() => setWiping(false)}>
@@ -439,7 +466,7 @@ function NewTokenDialog({ onClose }: { onClose: () => void }) {
 }
 
 /** QR рисуем сами из матрицы uqr: цвет — текущий текст, фон — белый (камеры плохо читают светлый QR на тёмном) */
-function Qr({ text, size = 200 }: { text: string; size?: number }) {
+export function Qr({ text, size = 200 }: { text: string; size?: number }) {
   const { data } = encode(text, { ecc: 'M', border: 2 })
   const n = data.length
   const path = data.flatMap((row, y) => row.map((on, x) => (on ? `M${x} ${y}h1v1h-1z` : ''))).join('')
@@ -454,7 +481,7 @@ function Qr({ text, size = 200 }: { text: string; size?: number }) {
  * Подключить устройство: одноразовый код из 6 цифр и QR с адресом этого сервера. На другом устройстве —
  * «Войти по коду» (или навести камеру телефона на QR). Код живёт 10 минут и срабатывает один раз
  */
-function PairDialog({ onClose }: { onClose: () => void }) {
+export function PairDialog({ onClose }: { onClose: () => void }) {
   const { toast, loadTokens } = usePick('toast', 'loadTokens')
   const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null)
   const [left, setLeft] = useState(0)
@@ -518,17 +545,13 @@ function PairDialog({ onClose }: { onClose: () => void }) {
 
 /** Где выполнен вход: компактный список, свой вход — «Выйти», чужой — отозвать */
 function Devices() {
-  const { tokens, loadTokens, revokeToken, logout } = usePick('tokens', 'loadTokens', 'revokeToken', 'logout')
   const [keyOpen, setKeyOpen] = useState(false)
   const [pairOpen, setPairOpen] = useState(false)
 
-  useEffect(() => {
-    loadTokens()
-  }, [loadTokens])
 
   return (
     <Section
-      title={t('acc.devices')}
+      title={t('sec.access')}
       action={
         <div className="flex items-center gap-4">
           {/* ключ для консольного musich-sync (папка на ПК ↔ сервер) — только в веб-версии; приложениям он не нужен */}
@@ -545,26 +568,7 @@ function Devices() {
     >
       {keyOpen && <NewTokenDialog onClose={() => setKeyOpen(false)} />}
       {pairOpen && <PairDialog onClose={() => setPairOpen(false)} />}
-      <p className="-mt-1 text-xs text-muted">{t('acc.devicesHint')}</p>
-      <div className="-mx-1 flex max-h-[24rem] flex-col overflow-y-auto">
-        {tokens.map((tk) => (
-          <div key={tk.id} className="flex items-center gap-2.5 border-b border-line px-1 py-1.5 last:border-0">
-            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-card-3">
-              <Laptop size={13} strokeWidth={1.6} />
-            </span>
-            <div className="min-w-0 flex-1 leading-tight">
-              <div className="truncate text-sm">
-                {tk.name}
-                {tk.current && <span className="text-muted"> · {t('acc.thisBrowser')}</span>}
-              </div>
-              <div className="text-[11px] text-muted">{t('acc.lastUsed', { ago: fmtAgo(Date.parse(tk.lastUsedAt)) })}</div>
-            </div>
-            <IconBtn title={tk.current ? t('acc.logout') : t('acc.revoke')} onClick={() => (tk.current ? logout() : revokeToken(tk.id))} className="h-8 w-8 text-muted">
-              {tk.current ? <LogOut size={14} /> : <X size={15} />}
-            </IconBtn>
-          </div>
-        ))}
-      </div>
+      <div className="flex max-h-[24rem] flex-col overflow-y-auto"><OtherAccess /></div>
     </Section>
   )
 }
@@ -591,6 +595,10 @@ function Security() {
   }
   return (
     <Section title={t('sec.title')}>
+      <details className="border-b border-line pb-3">
+        <summary className="cursor-pointer text-[15px]">{t('sec.sessions')}</summary>
+        <BrowserSessions />
+      </details>
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <div className="text-[15px]">{t('sec.totp')}</div>

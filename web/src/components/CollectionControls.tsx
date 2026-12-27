@@ -1,8 +1,8 @@
-import { ArrowDownUp, ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Check, ChevronDown, Columns3, LayoutGrid, List, Search, X } from 'lucide-react'
+import { ArrowDownUp, ArrowDownWideNarrow, ArrowUpNarrowWide, Check, ChevronDown, Columns3, LayoutGrid, List, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { t as tx, type Key } from '../i18n'
 import { Modal } from './Dialogs'
-import { cx, IconBtn } from './ui'
+import { cx } from './ui'
 
 /**
  * Строка над списками «Альбомов» и «Артистов»: поиск, сортировка, вид.
@@ -93,19 +93,18 @@ export function useNarrow() {
 }
 
 /** Окно на телефоне: стрелка «назад» и название сверху, «Готово» снизу — как «Фильтры и порядок» на «Треках» */
-export function PhoneSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function PhoneSheet({ title, onClose, children, footer }: { title: string; footer?: ReactNode; onClose: () => void; children: ReactNode }) {
   return (
-    <Modal onClose={onClose}>
-      <div className="mb-4 flex items-center gap-3">
-        <IconBtn title={tx('common.back')} onClick={onClose} className="-ms-1 h-11 w-11 shrink-0 bg-card-3">
-          <ArrowLeft size={20} className="rtl:rotate-180" />
-        </IconBtn>
-        <div className="text-lg font-medium">{title}</div>
+    <Modal onClose={onClose} header={
+      <div className="mb-2 flex items-center gap-3">
+        <div className="min-w-0 text-lg font-medium [overflow-wrap:anywhere]">{title}</div>
       </div>
-      <div className="flex max-h-[70vh] flex-col gap-5 overflow-y-auto">{children}</div>
-      <button onClick={onClose} className="mt-5 w-full rounded-full bg-sel py-3 text-sm text-on-sel">
+    } footer={footer ??
+      <button onClick={onClose} className="w-full rounded-full bg-sel py-3 text-sm text-on-sel">
         {tx('common.done')}
       </button>
+    }>
+      <div className="flex flex-col gap-5">{children}</div>
     </Modal>
   )
 }
@@ -126,7 +125,7 @@ function SortList<K extends string>({ options, sort, onChange, big, done }: { op
             role="option"
             aria-selected={active}
             onClick={() => {
-              onChange({ key: o.id, desc: active ? sort.desc : o.desc })
+              onChange({ key: o.id, desc: active ? !sort.desc : o.desc })
               done?.()
             }}
             className={cx(
@@ -165,18 +164,7 @@ export function SortPicker<K extends string>({ options, sort, onChange }: { opti
             <div role="listbox" aria-label={tx('sort.label')} className="flex flex-col gap-1">
               <SortList options={options} sort={sort} onChange={onChange} big />
             </div>
-            <div className="flex rounded-full bg-card-3 p-1">
-              {([false, true] as const).map((desc) => (
-                <button
-                  key={String(desc)}
-                  onClick={() => onChange({ ...sort, desc })}
-                  className={cx('flex flex-1 items-center justify-center gap-2 rounded-full px-3 py-2.5 text-sm transition-colors', sort.desc === desc ? 'bg-sel text-on-sel' : 'text-muted')}
-                >
-                  {desc ? <ArrowDownWideNarrow size={15} /> : <ArrowUpNarrowWide size={15} />}
-                  {tx(desc ? 'sort.desc' : 'sort.asc')}
-                </button>
-              ))}
-            </div>
+
           </PhoneSheet>
         )}
       </>
@@ -357,7 +345,7 @@ function ViewBody({ view, onChange, gridOnly, big }: { view: ViewState; onChange
           <span className="label px-1 text-muted">{tx('view.cols')}</span>
           <div dir="ltr" className="flex gap-1.5">
             {([2, 3, 4] as const).map((cols) => (
-              <button key={cols} onClick={() => onChange({ ...view, cols })} className={cx(chip(view.cols === cols), 'font-dot text-sm font-black')}>
+              <button key={cols} onClick={() => onChange({ ...view, cols })} className={cx(chip(view.cols === cols), 'font-number text-sm font-black')}>
                 {cols}
               </button>
             ))}

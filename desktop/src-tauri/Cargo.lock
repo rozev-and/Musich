@@ -2315,12 +2315,13 @@ dependencies = [
 
 [[package]]
 name = "musich-desktop"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "base64 0.22.1",
  "fs2",
  "futures-util",
  "gethostname",
+ "httparse",
  "mdns-sd",
  "reqwest 0.12.28",
  "serde",

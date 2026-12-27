@@ -1,6 +1,24 @@
 # зависимости и сборки — ставятся и собираются внутри образа
 **/node_modules
 **/dist
+**/dist-*
+**/.gradle
+**/build
+**/target
+**/*.keystore
+**/*.jks
+**/*.pem
+**/*.key
+**/*.apk
+**/*.exe
+**/local.properties
+**/.env*
+**/key.properties
+web/android
+desktop
+trailer
+scripts
+README-preview*
 **/.vite
 **/coverage
 **/*.tsbuildinfo

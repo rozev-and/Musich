@@ -1,149 +1,227 @@
 <div align="center">
 
-<img src="web/public/icons/icon.svg" alt="MUSICH" width="112">
+<h1><img src="MUSICH-header-static.svg" alt="MUSICH by rozev" width="100%"></h1>
 
-# MUSICH
+**Никто не должен решать, что тебе слушать.**
 
-**Своя музыка у тебя дома. Телефон играет её без сети.**
+MUSICH — плеер для твоих музыкальных файлов и домашний сервер для твоей коллекции.<br>
+Собери плейлист на ПК, скачай его на телефон и слушай даже в режиме полёта.
 
-Стриминги режут и удаляют песни, а подписка от этого не дешевеет.<br>
-MUSICH хранит твою коллекцию на твоём сервере или ПК, и никто её не отредактирует.
-
-[![Release](https://img.shields.io/github/v/release/rozev-and/Musich?style=flat-square&color=d71921&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F)](https://github.com/rozev-and/Musich/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/rozev-and/Musich/total?style=flat-square&color=333&label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9)](https://github.com/rozev-and/Musich/releases)
-[![License](https://img.shields.io/badge/license-PolyForm_NC-333?style=flat-square)](LICENSE)
-[![Languages](https://img.shields.io/badge/8_%D1%8F%D0%B7%D1%8B%D0%BA%D0%BE%D0%B2-333?style=flat-square)](#что-умеет)
+<p><a href="https://github.com/rozev-and/Musich/releases/latest"><img src="https://img.shields.io/github/v/release/rozev-and/Musich?style=flat-square&amp;color=d71921&amp;label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F" alt="Версия" height="20"></a> <a href="https://github.com/rozev-and/Musich/releases"><img src="https://img.shields.io/github/downloads/rozev-and/Musich/total?style=flat-square&amp;color=333&amp;label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9" alt="Скачивания" height="20"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm_NC-333?style=flat-square" alt="Лицензия PolyForm NC" height="20"></a> <a href="#что-умеет-плеер-musich"><img src="https://img.shields.io/badge/8_%D1%8F%D0%B7%D1%8B%D0%BA%D0%BE%D0%B2-333?style=flat-square" alt="8 языков" height="20"></a></p>
 
 **Русский** · [English](README.en.md)
 
-<br>
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/desktop-dark.png"><img src="docs/media/desktop-light.png" alt="MUSICH на ПК" width="68%"></picture>&nbsp;&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/phone-dark.png"><img src="docs/media/phone-light.png" alt="MUSICH на телефоне" width="24%"></picture>
+[**Скачать**](#скачать) · [Что нового](CHANGELOG.md) · [Интеграции](#интеграции-и-сайты-статистики) · [Жесты](#жесты) · [Первый запуск](#первый-запуск)
 
 </div>
-
-<br>
 
 ## Скачать
 
+<div align="center">
 <table>
 <tr>
-<th width="25%">Сервер для Windows</th>
-<th width="25%">Сервер в Docker</th>
-<th width="25%">Приложение для ПК</th>
-<th width="25%">Android</th>
-</tr>
-<tr>
-<td align="center"><a href="https://github.com/rozev-and/Musich/releases/latest/download/MUSICH-Setup.exe"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_.exe-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Скачать сервер для Windows" height="28"></a></td>
-<td align="center"><a href="#сервер-в-docker"><img src="https://img.shields.io/badge/%D0%97%D0%B0%D0%BF%D1%83%D1%81%D1%82%D0%B8%D1%82%D1%8C-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Запустить в Docker" height="28"></a></td>
-<td align="center"><a href="https://github.com/rozev-and/Musich/releases/latest/download/MUSICH-PC-Setup.exe"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_.exe-5C2D91?style=for-the-badge&logo=windows&logoColor=white" alt="Скачать приложение для ПК" height="28"></a></td>
-<td align="center"><a href="https://github.com/rozev-and/Musich/releases/latest/download/MUSICH.apk"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_.apk-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Скачать APK" height="28"></a></td>
+<td align="center">
+<img src="docs/media/downloads/android.svg" align="middle" alt="">&nbsp;<strong>Android</strong><br>
+<a href="https://github.com/rozev-and/Musich/releases/latest/download/MUSICH.apk"><img src="docs/media/downloads/apk-ru.svg" alt="Скачать APK"></a>
+</td>
+<td align="center">
+<img src="docs/media/downloads/windows.svg" align="middle" alt="">&nbsp;<strong>Windows&nbsp;App</strong><br>
+<a href="https://github.com/rozev-and/Musich/releases/latest/download/MUSICH-PC-Setup.exe"><img src="docs/media/downloads/exe-ru.svg" alt="Скачать приложение для Windows"></a>
+</td>
+<td align="center">
+<img src="docs/media/downloads/windows.svg" align="middle" alt="">&nbsp;<strong>Windows&nbsp;Server</strong><br>
+<a href="https://github.com/rozev-and/Musich/releases/latest/download/MUSICH-Setup.exe"><img src="docs/media/downloads/exe-ru.svg" alt="Скачать сервер для Windows"></a>
+</td>
+<td align="center">
+<img src="docs/media/downloads/docker.svg" align="middle" alt="">&nbsp;<strong>Docker&nbsp;Server</strong><br>
+<a href="https://hub.docker.com/r/rozev/musich"><img src="docs/media/downloads/hub.svg" alt="Docker Hub"></a>
+</td>
+<td align="center">
+<img src="docs/media/downloads/linux.svg" align="middle" alt="">&nbsp;<strong>Linux&nbsp;App</strong><br>
+<img src="docs/media/downloads/soon-ru.svg" alt="Скоро">
+</td>
+<td align="center">
+<img src="docs/media/downloads/linux.svg" align="middle" alt="">&nbsp;<strong>Linux&nbsp;Server</strong><br>
+<img src="docs/media/downloads/soon-ru.svg" alt="Скоро">
+</td>
 </tr>
 </table>
+</div>
 
-## Что умеет
+## Что умеет плеер MUSICH
 
-- 🎵 **Своя библиотека.** mp3, flac и другие форматы, теги, обложки, тексты песен, плейлисты, история, итоги.
-- 📴 **Телефон без сети.** Играет скачанное, копит лайки и прослушивания и отправляет их, когда связь вернётся.
-- 🏠 **Дома — напрямую, вне дома — через домен.** Телефон сам выбирает путь до сервера.
-- 👨‍👩‍👧 **Вся семья на одном сервере.** У каждого своя библиотека, есть общие плейлисты.
-- 🔗 **Твои сервисы рядом.** Spotify, YouTube Music, Шмяндекс Музыка, VK: видно, каких треков из твоих плейлистов нет в библиотеке.
-- 📊 **Статистика.** Скробблинг в ListenBrainz и Last.fm.
-- 🎨 **Выглядит как хочешь.** Дизайн в духе Nothing, темы, светлый и тёмный режим, 8 языков.
-- 🔒 **Безопасно.** Двухэтапный вход, бэкап с паролем. Сервер твой — данные никуда не уходят.
+- **Библиотека**
+  - Добавляй музыку из папок, импортируй плейлисты `.m3u` и выгружай коллекцию в ZIP.
+  - Меняй название, исполнителя, альбом, год, жанр и обложку. Сохраняй правки в MUSICH или записывай их в файлы.
+  - Делись треком прямо из плеера. Читай текст песни, а если в нём есть отметки времени, подпевай по подсвеченной строке.
+- **История**
+  - Смотри личный топ, возвращайся к недавно сыгранным песням и делись итогами.
+  - Подключи Last.fm или ListenBrainz, чтобы передавать туда историю прослушиваний.
+- **[Интеграции](#интеграции-и-сайты-статистики)**
+  - Сравни плейлисты Spotify, YouTube Music, Яндекс Музыки и VK со своей коллекцией. MUSICH сопоставляет название и исполнителя, показывает совпадения и недостающие треки.
+  - Через Telegram можно отдельно импортировать аудиофайлы из своего профиля.
+- **Оформление**
+  - Выбирай темы, меняй шрифты, прозрачность и скругления. Настрой меню, вид альбомов и артистов, кнопки мобильного плеера.
+- **[Здоровье библиотеки](#здоровье-библиотеки)**
+  - Найди дубли, повреждённые записи, пропуски в тегах и подозрительные фрагменты аудио. Прослушай трек перед исправлением.
+- **[MUSICH Mesh](#musich-mesh)**
+  - Объедини телефон, ПК и сервер в одну библиотеку. В домашней сети телефон и ПК могут обмениваться изменениями напрямую.
+  - Подключи к своему серверу домен и настрой HTTPS, чтобы устройства синхронизировались из разных сетей.
+  - Выбери на каждом устройстве, какие треки хранить для прослушивания без интернета.
 
-## Как это устроено
+## Выглядит как ТЫ хочешь
 
-Один сервер хранит библиотеку. ПК и телефон к нему подключаются и видят одно и то же.
+<img src="MUSICH-themes-paired.gif" width="100%" alt="19 тем MUSICH на ПК и телефоне, тёмный и светлый режимы и четыре формы обложки в большом плеере">
 
-```mermaid
-flowchart LR
-    S[("🗄 Сервер MUSICH<br/>ПК, NAS или Raspberry Pi")]
-    P["📱 Телефон<br/>своя копия, играет без сети"]
-    W["🖥 ПК<br/>браузер или окно"]
-    P <-->|синхронизация| S
-    W <-->|поток| S
-```
+От «Монохрома» до «Неона». В «Своей теме» поставь на фон фотографию или градиент. Для обложки выбери квадрат, скруглённый квадрат, круг или вращающуюся пластинку.
 
-- **Нет своего сервера?** Поставь [установщик для Windows](https://github.com/rozev-and/Musich/releases/latest/download/MUSICH-Setup.exe) — твой ПК станет сервером. Телефон найдёт его сам по Wi-Fi.
-- **Есть сервер?** Запусти [MUSICH в Docker](#сервер-в-docker), а на ПК открывай его в браузере.
-- **Только телефон?** Приложение работает и без сервера. Сервер можно привязать потом — библиотеки объединятся.
+## Интеграции и сайты статистики
 
-## Сервер в Docker
+Подключись к своему серверу и открой **Аккаунт → Интеграции и статистика**. Сравни плейлисты из **Spotify, YouTube Music, Яндекс Музыки и VK** со своей библиотекой. MUSICH сверит названия и исполнителей. Совпавшие треки можно сразу послушать, а список недостающих — скопировать. Из **Telegram** можно импортировать сами аудиофайлы из своего профиля.
+
+<img src="MUSICH-services-ru.gif" width="100%" alt="Пять сервисов в MUSICH. Сравнение плейлистов с библиотекой и импорт музыки из профиля Telegram.">
+
+**Last.fm и ListenBrainz** собирают историю прослушиваний со всех твоих устройств. Подключи один сайт или оба, чтобы видеть любимых исполнителей и следить за тем, как меняется твой музыкальный вкус. Сервер отправляет сведения о новых прослушиваниях с момента подключения. Аудиофайлы остаются у тебя.
+
+<img src="MUSICH-stats-ru.gif" width="100%" alt="Подключение Last.fm и ListenBrainz. Сервер передаёт сведения о прослушанном треке на оба сайта.">
+
+<details>
+<summary><strong>Как подключить каждый сервис</strong></summary>
+
+- **Spotify** — укажи адрес возврата из MUSICH в настройках своего приложения Spotify, скопируй в MUSICH `Client ID` и войди через Spotify.
+- **YouTube Music** — включи YouTube Data API в проекте Google, введи `Client ID` и `Client secret` в MUSICH и подтверди код в Google.
+- **Яндекс Музыка** — вставь ссылку на открытый профиль или плейлист либо список треков. Вход по токену неофициальный и может перестать работать.
+- **VK Музыка** — установи расширение из MUSICH и открой VK в браузере. Расширение передаст список треков на твой сервер.
+- **Telegram** — введи `api_id` и `api_hash`, номер телефона и код из Telegram. Нажми **«Забрать музыку»**. Сервер сохранит вход как отдельное устройство.
+- **Last.fm** — введи `API key` и `Shared secret`, затем разреши доступ на Last.fm и заверши подключение в MUSICH.
+- **ListenBrainz** — скопируй `User token` из настроек профиля в MUSICH и нажми **«Подключить»**.
+
+</details>
+
+## MUSICH Mesh
+
+<img src="MUSICH-mesh-ru.gif" width="100%" alt="Телефон, ПК и сервер работают отдельно, в парах и вместе. Узлы вне сети отмечены красным. В финале десять устройств получают общую библиотеку и соединяются в сеть.">
+
+**Подключение.** В домашней сети открой на одном устройстве **Mesh → ＋** и покажи QR-код. На другом отсканируй его или введи код вручную. Для связи через интернет укажи на устройствах HTTPS-адрес своего сервера.
+
+**Синхронизация.** Устройства передают изменения в треках, обложках, плейлистах, избранном и истории. Если сервер выключен, телефон может передать правки ПК. Когда связь восстановится, ПК сможет передать их серверу. Нажми **«Синхронизировать»** для ручного обмена. Нажми на карточку **«В Mesh»**, чтобы увидеть устройства на связи и количество треков на каждом.
+
+**Файлы.** В «Треках» выбери **Все**, чтобы увидеть каталог Mesh, или **Локально**, чтобы оставить скачанные песни. Для воспроизведения песни без локальной копии нужен доступный узел с файлом.
+
+| Режим хранения | Что сохраняется на устройстве |
+| --- | --- |
+| Вручную | Треки, для которых ты нажал «Скачать» |
+| Избранное и отмеченное | Любимые треки и отмеченные подборки |
+| Всю библиотеку | Вся коллекция, если хватает места |
+
+Отдельно можно включить **«Скачивать при прослушивании»**. Перестановка песен меняет порядок в базе. Чтобы перенести этот порядок в другой плеер, используй **«Записать порядок в файлы»**. Перед массовым изменением тегов сделай резервную копию.
+
+**Удаление.** «Убрать с устройства» освобождает место на одном узле. «Удалить со всех устройств» отправляет трек в общую корзину. Срок хранения на сервере по умолчанию — 30 дней. После очистки корзины подключённые узлы получат команду удалить эту копию. Чтобы добавить тот же файл отдельно, выбери «Добавить как новый».
+
+[Подробнее о синхронизации и работе без сети](docs/SYNC.md)
+
+## Здоровье библиотеки
+
+<img src="MUSICH-health-ru.gif" width="100%" alt="Все восемь проверок библиотеки — от поиска провалов звука и дублей до восстановления обложек, тегов и текстов, выявления проблем с файлами и повторной проверки.">
+
+Открой **Mesh → Здоровье библиотеки**. Кнопка **«Сканировать»** использует сохранённые результаты для неизменённых треков. **«Заново»** запускает полную проверку.
+
+1. **Возможная цензура.** Прослушай фрагмент у жёлтой отметки. Провал звука или сигнал может быть частью записи. Выбери «Подтвердить» или «Цензуры нет».
+2. **Возможные дубли.** Сравни похожие записи, выбери нужную и отправь лишние копии в корзину.
+3. **Нет обложки.** Загрузи картинку или найди её по данным трека. Перед сохранением проверь предпросмотр.
+4. **Не заполнены теги.** Дополни название, исполнителя, альбом, год или жанр вручную либо выбери найденный вариант.
+5. **Странные символы.** Проверь нечитаемые имена и названия, исправь текст в редакторе.
+6. **Проблемы с файлами.** Проверь путь и размер пропавших, пустых или изменившихся файлов.
+7. **Нет текста песни.** Загрузи `.txt` или `.lrc`, найди текст в интернете или скрой инструментальную композицию.
+8. **Не проверено.** Подключись к устройству с нужными файлами и повтори проверку.
+
+При поиске обложек, тегов и текстов MUSICH может отправить внешнему сервису название трека, исполнителя и альбом.
+
+## Жесты
+
+<img src="MUSICH-gestures-ru.gif" width="100%" alt="Жесты мини-плеера, большого плеера и очереди в MUSICH">
+
+Потяни мини-плеер вверх, чтобы развернуть его, или вниз, чтобы остановить музыку. В большом плеере смахни вправо к очереди, влево из очереди — обратно. Свайп вправо по треку в «Дальше» уберёт его из очереди.
+
+Удерживай кнопку перемешивания для выбора режима. Чтобы скопировать название, исполнителя и альбом, на Android удерживай название трека, а на ПК нажми на него.
+
+## Первый запуск
+
+<details>
+<summary><img src="docs/media/downloads/android.svg" alt=""> <strong>Android</strong></summary>
+
+Установи `MUSICH.apk`. Выбери **Без сервера** и добавь файлы с телефона. Если сервер уже настроен, введи его адрес и войди в аккаунт.
+
+</details>
+
+<details>
+<summary><img src="docs/media/downloads/windows.svg" alt=""> <strong>Windows App</strong></summary>
+
+Запусти `MUSICH-PC-Setup.exe`. Подключись к своему серверу или начни с локальной коллекции. Для работы без интернета скачай нужные треки на ПК.
+
+</details>
+
+<details>
+<summary><img src="docs/media/downloads/windows.svg" alt=""> <strong>Windows Server</strong></summary>
+
+Установи `MUSICH-Setup.exe` на компьютер с музыкой. До открытия доступа другим устройствам зайди на [localhost:2290](http://localhost:2290), создай аккаунт владельца и выбери папку с треками. Для домашней сети укажи на телефоне адрес ПК, например `http://192.168.1.20:2290`.
+
+Для проверки аудио на сервере нужен FFmpeg. В установщик Windows он не входит. [Подробности установки](deploy/windows/README.md)
+
+</details>
+
+<details>
+<summary><img src="docs/media/downloads/docker.svg" alt=""> <strong>Docker Server</strong></summary>
+
+В терминале Linux выбери рабочую папку. Для существующей коллекции замени `$PWD/music` на её полный путь. Дай пользователю контейнера доступ к обеим папкам.
 
 ```bash
+mkdir -p music data
 docker run -d --name musich --restart unless-stopped \
-  -p 2290:2290 \
-  -v ./music:/music -v ./data:/data \
+  -p 127.0.0.1:2290:2290 \
+  -v "$PWD/music:/music" \
+  -v "$PWD/data:/data" \
   rozev/musich:latest
 ```
 
-Образ на Docker Hub (`rozev/musich`) и в GitHub (`ghcr.io/rozev-and/musich`) — один и тот же, под ПК и Raspberry Pi.
+На самом сервере открой [localhost:2290](http://localhost:2290) и создай аккаунт владельца. Если у сервера нет экрана, открой с компьютера туннель `ssh -L 2290:127.0.0.1:2290 user@server` и перейди по той же ссылке.
 
-Открой `http://<адрес-сервера>:2290` и создай аккаунт. Папки с музыкой, пользователи, домен — дальше всё в интерфейсе, без конфигов.
+Порт пока доступен только на сервере. Для доступа извне настрой HTTPS через обратный прокси на этом же хосте. При переносе сохрани обе папки. В `music` лежат треки, в `data` — база, настройки и обложки.
 
-<details>
-<summary>docker compose</summary>
-
-```yaml
-services:
-  musich:
-    image: rozev/musich:latest
-    restart: unless-stopped
-    ports: ["2290:2290"]
-    volumes:
-      - ./music:/music   # музыка
-      - ./data:/data     # база, обложки, настройки
-```
+[Docker Hub](https://hub.docker.com/r/rozev/musich) · [Docker Compose](docker-compose.yml)
 
 </details>
 
 <details>
-<summary>Собрать из исходников</summary>
+<summary><img src="docs/media/downloads/linux.svg" alt=""> <strong>Linux App</strong></summary>
 
-```bash
-git clone https://github.com/rozev-and/Musich.git && cd Musich
-mkdir -p music data && docker compose up -d --build
-```
-
-</details>
-
-## Частые вопросы
-
-<details>
-<summary><b>Это бесплатно?</b></summary>
-
-Да. Весь код открыт: сервер, версия для ПК и приложение для Android — всё скачивается здесь бесплатно. В Google Play приложение будет платным: это готовая сборка с автообновлениями для тех, кто хочет поддержать проект. Ещё поддержать можно в приложении: «Поддержать» внизу «Настроек».
+Пока нет отдельного приложения, слушай музыку в браузере. Открой адрес своего сервера MUSICH и войди в аккаунт.
 
 </details>
 
 <details>
-<summary><b>Нужен ли интернет?</b></summary>
+<summary><img src="docs/media/downloads/linux.svg" alt=""> <strong>Linux Server</strong></summary>
 
-Нет. Дома всё работает по Wi-Fi, а телефон играет скачанное вообще без сети. Интернет нужен, только чтобы слушать с сервера вне дома, — для этого серверу нужен домен.
-
-</details>
-
-<details>
-<summary><b>Где хранится моя музыка?</b></summary>
-
-Только у тебя: на сервере или ПК и, если скачал, на телефоне. MUSICH никуда её не отправляет.
+Для запуска на Linux используй инструкцию **Docker Server** выше. Отдельный пакет для работы без Docker запланирован.
 
 </details>
-
-<details>
-<summary><b>MUSICH меняет мои файлы?</b></summary>
-
-Как настроишь: правки тегов и обложек можно писать прямо в файлы или хранить только в MUSICH, не трогая оригиналы.
-
-</details>
-
-## Документация
-
-[Руководство](docs/GUIDE.md) · [Windows](deploy/windows/README.md) · [API](docs/API.md) · [Синхронизация](docs/SYNC.md) · [Пользователи](docs/USERS.md)
-
-<br>
 
 <div align="center">
-<sub>Сделал <a href="https://github.com/rozev-and">@rozev-and</a> · <a href="https://t.me/andropov_ai">Telegram</a> · <a href="LICENSE">PolyForm Noncommercial 1.0.0</a> · <a href="PRIVACY.md">Конфиденциальность</a></sub>
+
+[Руководство](docs/GUIDE.md) · [Windows Server](deploy/windows/README.md) · [Пользователи](docs/USERS.md) · [API](docs/API.md) · [История изменений](CHANGELOG.md)
+
+<sub>Автор <a href="https://github.com/rozev-and">rozev-and</a> · <a href="https://t.me/andropov_ai">Telegram</a> · <a href="LICENSE">PolyForm Noncommercial 1.0.0</a> · <a href="PRIVACY.md">Конфиденциальность</a></sub>
+
 </div>
+
+## пару откровений ...
+
+Я делал MUSICH для себя. Хотел нажать «Плей» и услышать ту самую запись, которую добавил много лет назад. Теперь у меня дома своя музыкальная библиотека, а любимые треки едут со мной даже туда, где нет связи.
+
+**А как же рекомендации и скачивание новых треков?**
+
+Пока новые песни я добавляю сам. В «Интеграциях» можно сверить коллекцию с прежними плейлистами и увидеть, чего не хватает. Я ещё ищу способ сделать поиск новой музыки удобнее и при этом уважать права её авторов.
+
+**Спасибо каждому за поддержку.** Я не ожидал, что мой маленький проект окажется нужен стольким людям. А особенно приятно осознавать, что я не единственный странный шизик с манией селфхостинга ❤️
+
+<a href="https://github.com/rozev-and/Musich"><img src="MUSICH-star-ru.gif" width="100%" alt="Нравится MUSICH? Поставь звезду на GitHub"></a>

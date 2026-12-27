@@ -1,3 +1,5 @@
+import { reviews, receiveReviews } from './reviewStore.ts'
+import { bindClient, checkScope, grantUser, localLinks, unlink } from './meshTrust.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
@@ -23,12 +25,15 @@ import { PREFS_SCHEMA, type Prefs } from './prefs.ts'
 import { startSchedule } from './schedule.ts'
 import { Integrations, SERVICES, vkExtensionZip, type PushedTrack, type Service } from './integrations.ts'
 import { Telegram } from './telegram.ts'
+import { registerExports } from './exports.ts'
 import { applyPendingRestore, exportZip, makeBackup, stageRestore } from './backup.ts'
 import { Journal, type SyncEvent } from './journal.ts'
+import { MeshReplication } from './mesh.ts'
 import { Attempts, PairCodes, tooMany } from './limits.ts'
 import { thumbFile, thumbSize } from './thumbs.ts'
 import { readLyrics } from './lyrics.ts'
 import { transcoded, wantTranscode } from './transcode.ts'
+import { audioInspections } from './audioInspection.ts'
 import { Shares } from './shares.ts'
 import { bumpEpoch, CSP, decryptFile, encryptFile, isEncrypted, MEDIA_ROUTES, mediaKey, totpCheck, totpDisable, totpEnable, totpEnabled, totpSetup, verifyMediaKey } from './security.ts'
 import { Scrobbler, type Service as ScrobbleService } from './scrobble.ts'
@@ -124,6 +129,7 @@ export interface Server {
   startScan: (folders?: string[]) => Promise<void>
   /** Узел: id и имя — ими сервер объявляет себя в локальной сети */
   node: { id: string; name: () => string }
+  mesh: MeshReplication
 }
 
 export async function buildApp(
@@ -138,12 +144,15 @@ export async function buildApp(
   await mkdir(cfg.dataDir, { recursive: true })
   if (await applyPendingRestore(cfg.dataDir)) app.log.info('база заменена бэкапом; прежняя лежит рядом: musich.db.before-restore')
   const db = openDb(join(cfg.dataDir, 'musich.db'))
+  app.addHook('onClose', async () => db.close())
   const lib = new Library(cfg, db, app.log)
   await lib.init()
   // журнал событий: при первом запуске — из нынешней базы, дальше сырые изменения из триггеров превращаются в события
   // после каждого запроса и раз в пару секунд (скан, слежка за папками, фоновые задачи идут мимо запросов)
   const journal = new Journal(db, cfg.dataDir)
   journal.bootstrap()
+  const mesh = new MeshReplication(db, lib, journal, cfg)
+  mesh.start(() => app.log.warn('MUSICH Mesh: повторим обмен с недоступным узлом позже'))
   const flushJournal = () => {
     try {
       journal.flush()
@@ -164,7 +173,7 @@ export async function buildApp(
   if (!process.env.NODE_TEST_CONTEXT) scrobbler.start()
   app.addHook('onClose', async () => scrobbler.stop())
   const incoming = new Map<string, Incoming>()
-  app.addHook('onClose', async () => db.close())
+  app.addHook('onClose', async () => mesh.stop())
 
   const startScan = (folders?: string[]) => {
     // до владельца музыку отдавать некому (скан всё равно пропустил бы каждый файл)
@@ -261,6 +270,17 @@ export async function buildApp(
     const path = req.routeOptions?.url ?? decoded
     const given = tokenOf(req)
     const v = given ? auth.verify(given) : undefined
+    const delegated = given?.startsWith('route.') ? grantUser(db, given) : undefined
+    const inbound = v && db.prepare('SELECT node FROM mesh_inbound WHERE token=?').get(v.tokenId)
+    if (inbound || delegated) {
+      checkScope(req.method, path, !!inbound)
+      if (req.headers['x-musich-as'] || (req.query as Record<string, unknown>)?.as) throw forbidden('Другая библиотека')
+    }
+    if (delegated && auth.user(delegated)) {
+      req.user = auth.user(delegated)!
+      req.uid = delegated
+      return
+    }
     const user = v && auth.user(v.userId)
     if (v && user) {
       req.tokenId = v.tokenId
@@ -448,14 +468,16 @@ export async function buildApp(
   // подпись входа: имя устройства из запроса, иначе браузер
   const agentName = (req: { headers: Record<string, unknown> }) => String(req.headers['user-agent'] ?? '').slice(0, 120) || 'Браузер'
   const tokenName = (req: { body?: { name?: string }; headers: Record<string, unknown> }) => req.body?.name?.trim() || agentName(req)
-  type LoginBody = { Body: { login?: string; password: string; name?: string } }
-  type NewUserBody = { Body: { login: string; password: string; name?: string } }
+  type Session = { client?: 'web' | 'app'; label?: string }
+  const clientFields = { client: { enum: ['web', 'app'] }, label: { type: 'string', maxLength: 200 } }
+  type LoginBody = { Body: Session & { login?: string; password: string; name?: string } }
+  type NewUserBody = { Body: Session & { login: string; password: string; name?: string } }
   // login необязателен только для совместимости: старые приложения входили одним паролем владельца
   const loginSchema = {
     body: {
       type: 'object',
       required: ['password'],
-      properties: { login: loginProp, password: passwordSchema, name: { type: 'string', maxLength: 200 }, code: { type: 'string', maxLength: 20 } },
+      properties: { ...clientFields, login: loginProp, password: passwordSchema, name: { type: 'string', maxLength: 200 }, code: { type: 'string', maxLength: 20 } },
     },
   }
   // setup и register: name — имя для показа (профиль), не подпись входа
@@ -463,7 +485,7 @@ export async function buildApp(
     body: {
       type: 'object',
       required: ['login', 'password'],
-      properties: { login: loginProp, password: passwordSchema, name: { type: 'string', maxLength: 100 } },
+      properties: { ...clientFields, login: loginProp, password: passwordSchema, name: { type: 'string', maxLength: 100 } },
     },
   }
   const signedIn = (r: { token: string; user: UserRow }) => ({ token: r.token, user: userInfo(r.user) })
@@ -480,7 +502,7 @@ export async function buildApp(
     // сервер уже работает по MUSICH_TOKEN (владелец есть, только без пароля) — пароль ему задаёт лишь тот, у кого этот токен,
     // а не первый, кто открыл страницу: иначе чужой забрал бы себе всю библиотеку
     if (cfg.token && !req.user) throw new HttpError(401, 'unauthorized', 'Сервер уже работает по MUSICH_TOKEN — войдите с ним, чтобы задать пароль')
-    const r = await auth.setup(req.body.login, req.body.password, req.body.name?.trim() ?? '', agentName(req), (id) => lib.adoptOrphans(id))
+    const r = await auth.setup(req.body.login, req.body.password, req.body.name?.trim() ?? '', req.body.label || agentName(req), (id) => lib.adoptOrphans(id), req.body.client)
     // музыка из MUSIC_DIR, которая ждала владельца
     if (cfg.scanOnStart) void startScan()
     return reply.code(201).send(signedIn(r))
@@ -511,7 +533,7 @@ export async function buildApp(
         const code = (req.body as { code?: string }).code
         if (!code) throw new HttpError(401, 'totp_required', 'Нужен код из приложения-аутентификатора')
         if (!totpCheck(db, u.id, code)) throw new HttpError(401, 'totp_wrong', 'Код не подошёл')
-      })
+      }, req.body.client)
       loginAttempts.ok(key)
       byLogin.ok(who)
       const places = knownPlaces.get(who) ?? new Set<string>()
@@ -529,14 +551,14 @@ export async function buildApp(
   })
 
   // владелец после обновления придумывает логин (пароль прежний)
-  app.post<{ Body: { login: string; password: string } }>(
+  app.post<{ Body: Session & { login: string; password: string } }>(
     '/api/auth/claim',
-    { schema: { body: { type: 'object', required: ['login', 'password'], properties: { login: loginProp, password: passwordSchema } } } },
+    { schema: { body: { type: 'object', required: ['login', 'password'], properties: { ...clientFields, login: loginProp, password: passwordSchema } } } },
     async (req, reply) => {
       const key = req.ip
       guard(loginAttempts, key, reply)
       try {
-        const r = await auth.claim(req.body.login, req.body.password, agentName(req))
+        const r = await auth.claim(req.body.login, req.body.password, req.body.label || agentName(req), req.body.client)
         loginAttempts.ok(key)
         return signedIn(r)
       } catch (e) {
@@ -551,12 +573,21 @@ export async function buildApp(
   app.post<NewUserBody>('/api/auth/register', { schema: newUserSchema }, async (req, reply) => {
     guard(registerAttempts, req.ip, reply)
     registerAttempts.fail(req.ip)
-    const r = await auth.register(req.body.login, req.body.password, req.body.name?.trim() ?? '', agentName(req), (l) => lib.uploadDirFree(l))
+    const r = await auth.register(req.body.login, req.body.password, req.body.name?.trim() ?? '', req.body.label || agentName(req), (l) => lib.uploadDirFree(l), req.body.client)
     return reply.code(201).send(signedIn(r))
   })
 
+  app.post<{ Body: { label: string } }>('/api/auth/browser', {
+    schema: { body: { type: 'object', required: ['label'], properties: { label: clientFields.label } } },
+  }, async (req, reply) => {
+    auth.identify(req.tokenId, me(req), 'web', req.body.label)
+    return reply.code(204).send()
+  })
+
   app.post('/api/auth/logout', async (req, reply) => {
-    auth.revoke(req.user!.id, req.tokenId!)
+    const incoming = db.prepare('SELECT node FROM mesh_inbound WHERE token=?').get(req.tokenId!)
+    if (incoming && await mesh.ownsIncoming(me(req), req.tokenId!)) await mesh.disconnect(me(req), String(incoming.node), false)
+    else auth.revoke(req.user!.id, req.tokenId!)
     return reply.code(204).send()
   })
 
@@ -599,7 +630,7 @@ export async function buildApp(
   app.get('/api/shared', async (req) => shares.sharedWith(me(req)))
 
   // ---- безопасность (security.ts) ----
-  app.get('/api/auth/media-key', async (req) => mediaKey(db, me(req)))
+  app.get('/api/auth/media-key', async (req) => mediaKey(db, me(req), Date.now(), req.tokenId))
   app.post('/api/auth/logout-all', async (req) => {
     const n = auth.logoutOthers(me(req), req.tokenId)
     bumpEpoch(db, me(req))
@@ -816,13 +847,16 @@ export async function buildApp(
         },
       },
     },
-    async (req, reply) => reply.code(201).send(lib.registerDevice(me(req), req.body.name.trim() || req.body.name, req.body.kind, req.body.hwId, req.body.id)),
+    async (req, reply) => {
+      const device = lib.registerDevice(me(req), req.body.name.trim() || req.body.name, req.body.kind, req.body.hwId, req.body.id)
+      return reply.code(201).send(device)
+    },
   )
 
   app.get('/api/devices', async (req) => lib.listDevices(me(req)))
 
   // тело необязательное: старые клиенты шлют пустой запрос
-  type SeenBody = { pendingUp?: number; pendingDown?: number; synced?: boolean; info?: DeviceInfo } | undefined
+  type SeenBody = { pendingUp?: number; pendingDown?: number; synced?: boolean; info?: DeviceInfo; library?: { node?: string; ids: string[] } } | undefined
   const num = { type: 'number', minimum: 0 }
   const infoSchema = {
     type: 'object',
@@ -841,15 +875,40 @@ export async function buildApp(
   app.post<{ Params: { id: string }; Body: SeenBody }>(
     '/api/devices/:id/seen',
     {
+      bodyLimit: 3 * 1024 * 1024,
       schema: {
         body: {
           type: ['object', 'null'],
-          properties: { pendingUp: { type: 'integer', minimum: 0 }, pendingDown: { type: 'integer', minimum: 0 }, synced: { type: 'boolean' }, info: infoSchema },
+          properties: { pendingUp: { type: 'integer', minimum: 0 }, pendingDown: { type: 'integer', minimum: 0 }, synced: { type: 'boolean' }, info: infoSchema,
+            library: { type: 'object', additionalProperties: false, required: ['ids'], properties: {
+              node: { type: 'string', pattern: '^mesh-[a-f0-9-]{36}$' },
+              ids: { type: 'array', maxItems: 100000, items: { type: 'string', pattern: '^[0-9a-f]{16}$' } },
+            } },
+          },
         },
       },
     },
-    async (req) => lib.deviceSeen(me(req), req.params.id, req.body ?? undefined),
+    async (req) => {
+      const device = lib.deviceSeen(me(req), req.params.id, req.body ?? undefined)
+      const client = req.body?.info?.client
+      if (client) auth.identify(req.tokenId, me(req), client, device.name)
+      if (client === 'app' && (req.body?.library?.node || req.headers['x-musich-device'] === device.id)) bindClient(db, me(req), req.tokenId, device.id, req.body?.library?.node)
+      return device
+    },
   )
+
+  // В отличие от административного обзора, состав библиотек всегда ограничен одним аккаунтом.
+  app.get('/api/mesh/libraries', async (req, reply) => {
+    const uid = me(req)
+    reply.header('Cache-Control', 'private, no-store')
+    const disk = await statfs(cfg.dataDir).then((s) => ({ free: s.bavail * s.bsize, total: s.blocks * s.bsize }), () => null)
+    return {
+      server: { name: lib.serverName(), version: VERSION, disk, ids: lib.indexedFiles(uid) },
+      devices: lib.meshDevices(uid), libraries: lib.deviceLibraries(uid),
+      peers: await mesh.libraries(uid),
+      events: db.prepare("SELECT id,node,hlc,type,key FROM events WHERE user_id = ? AND type NOT IN ('relay.skip', 'play') ORDER BY hlc DESC LIMIT 100").all(uid),
+    }
+  })
 
   // «Экосистема» (страница «Сервер»): сервер и все устройства с тем, что они о себе сообщили.
   // Владелец и админ видят всех пользователей, остальные — только себя
@@ -870,7 +929,24 @@ export async function buildApp(
     }
   })
 
+  app.post<{ Params: { id: string } }>('/api/devices/:id/unlink', async (req) => {
+    const uid = me(req)
+    const nodes = unlink(db, uid, req.tokenId, req.params.id)
+    await mesh.flushRevocations()
+    return { nodes }
+  })
+  app.get('/api/mesh/trust', async (req, reply) => {
+    const uid = me(req)
+    if (!req.tokenId || uid !== req.user?.id || !db.prepare("SELECT 1 FROM tokens WHERE id=? AND user_id=? AND client IN ('app','web')").get(req.tokenId,uid))
+      throw forbidden('Нужен сеанс приложения')
+    reply.header('Cache-Control', 'no-store')
+    const routes = await mesh.routes(uid, req.tokenId)
+    return { library: journal.node + ':' + uid, links: localLinks(db, uid, req.tokenId), routes,
+      peers: (await mesh.list(uid)).map(p => p.node) }
+  })
   app.delete<{ Params: { id: string } }>('/api/devices/:id', async (req, reply) => {
+    if (db.prepare('SELECT 1 FROM mesh_clients c JOIN tokens t ON t.id=c.token WHERE c.device=? AND t.user_id=?').get(req.params.id,me(req)))
+      throw new HttpError(409, 'bound_device', 'Используйте отвязку устройства')
     lib.deleteDevice(me(req), req.params.id)
     return reply.code(204).send()
   })
@@ -963,6 +1039,7 @@ export async function buildApp(
     return reply.code(202).send({ restarting: true })
   })
 
+  await registerExports(app,lib,cfg.dataDir,me)
   app.get<{ Querystring: { tracks?: string; albums?: string; playlists?: string; names?: string } }>('/api/export', async (req, reply) => {
     const q = req.query
     const playlists = q.playlists === 'copies' || q.playlists === 'm3u' ? q.playlists : 'none'
@@ -1029,7 +1106,7 @@ export async function buildApp(
     return (typeof dev === 'string' && lib.device(me(req), dev)?.name) || auth.name(req.tokenId)
   }
 
-  app.post('/api/tracks', async (req, reply) => {
+  app.post<{ Querystring: { manual?: string; fresh?: string } }>('/api/tracks', async (req, reply) => {
     if (!req.isMultipart()) throw new HttpError(415, 'unsupported_media_type', 'Нужен multipart/form-data с полем file')
     const part = await req.file({ limits: { fileSize: cfg.maxUploadBytes, files: 1 } })
     if (!part) throw badRequest('Нет файла в поле file')
@@ -1053,7 +1130,15 @@ export async function buildApp(
       )
       if (part.file.truncated) throw new HttpError(413, 'payload_too_large', 'Файл слишком большой')
       const fileHash = trackIdFromHash(hash.digest('hex'))
-      const { track, created } = await lib.ingestUpload(me(req), tmp, fileHash, part.filename || `${fileHash}`, source)
+      const uid = me(req)
+      const manual = req.query.manual === '1'
+      const previous = manual && lib.getTrackByHash(uid, fileHash)
+      if (previous && previous.status === 'deleted' && !previous.unlinked && req.query.fresh !== previous.id) {
+        const bin = lib.trashEntry(uid, previous.id)
+        return reply.code(409).send({ error: 'deleted', message: 'Трек ранее удалён',
+          deleted: { id: previous.id, title: previous.title, canRestore: !!bin && existsSync(bin.file) } })
+      }
+      const { track, created } = await lib.ingestUpload(uid, tmp, fileHash, part.filename || fileHash, source, undefined, manual ? req.query.fresh : undefined)
       return reply.code(created ? 201 : 200).send(track)
     } finally {
       incoming.delete(live.id)
@@ -1093,9 +1178,15 @@ export async function buildApp(
 
   // ---- синхронизация узлов (docs/SYNC.md, этап 1: журнал и чтение; приём событий и подключение устройств — дальше) ----
   // журнал у каждого пользователя свой: узел-сервер один, векторы и события — того, кто вошёл
+  app.post('/api/sync/reviews', { bodyLimit: 500000 }, async (req) => {
+    receiveReviews(db, me(req), req.body)
+    return { ok: true }
+  })
   app.get('/api/sync/hello', async (req) => {
     journal.flush()
-    return { node: journal.node, name: lib.serverName(), kind: 'server', vector: journal.vector(me(req)) }
+    const uid = me(req)
+    const files = (req.query as { files?: string }).files === '1' ? lib.indexedFiles(uid) : undefined
+    return { node: journal.node, user: uid, version: 2, trackDetails: true, reviews: reviews(db, uid), name: lib.serverName(), kind: 'server', vector: journal.vector(uid), files }
   })
   app.post<{ Body: { vector?: Record<string, number>; limit?: number } }>(
     '/api/sync/pull',
@@ -1131,23 +1222,93 @@ export async function buildApp(
       base: { type: ['string', 'null'], maxLength: 120 },
     },
   } as const
-  app.post<{ Body: { events: SyncEvent[] } }>(
+  app.post<{ Body: { events: SyncEvent[]; library?: string } }>(
     '/api/sync/push',
-    { schema: { body: { type: 'object', required: ['events'], properties: { events: { type: 'array', maxItems: 5000, items: eventSchema } } } } },
-    async (req) => ({ ...journal.push(me(req), req.body.events), vector: journal.vector(me(req)) }),
+    { schema: { body: { type: 'object', required: ['events'], properties: { library: { type: 'string', maxLength: 200 }, events: { type: 'array', maxItems: 5000, items: eventSchema } } } } },
+    async (req) => {
+      const uid = me(req)
+      if (req.body.library !== undefined && req.body.library !== `${journal.node}:${uid}`) throw forbidden('Другая библиотека')
+      const scoped = req.body.library !== undefined
+      const r = journal.push(uid, req.body.events, scoped)
+      if (scoped) await mesh.drain(uid)
+      return { ...r, vector: journal.vector(uid) }
+    },
   )
   // подключение устройства по коду: подключённое просит код (и показывает QR), новое меняет код на свой ключ
   const pairCodes = new PairCodes()
   const pairAttempts = new Attempts()
   app.post('/api/sync/codes', async (req) => pairCodes.create(req.user!.id))
-  app.post<{ Body: { code: string; name?: string; kind?: string } }>(
+  const peerOwner = (req: FastifyRequest) => {
+    realOwnerOnly(req)
+    if (req.user!.id !== me(req)) throw forbidden('Чужая библиотека')
+    return me(req)
+  }
+  app.get('/api/sync/peers', async (req) => mesh.list(peerOwner(req)))
+  const meshConflicts = async (uid: string) => {
+    const pairs = journal.conflicts(uid)
+    return Promise.all(pairs.map(async (pair) => pair.winner.type !== 'track.file' ? pair :
+      { ...pair, waiting: !(await mesh.versions.ready(uid, pair).catch(() => false)) }))
+  }
+  app.get('/api/sync/conflicts', async (req) => meshConflicts(me(req)))
+  app.post<{ Body: { latest: string; choice: string; alternative?: string } }>('/api/sync/conflicts', {
+    schema: { body: { type: 'object', required: ['latest', 'choice'], properties: {
+      latest: { type: 'string', maxLength: 120 }, choice: { type: 'string', maxLength: 120 },
+      alternative: { type: 'string', maxLength: 120 },
+    } } },
+  }, async (req) => {
+    const uid = me(req)
+    const pair = journal.conflicts(uid).find((p) => p.winner.id === req.body.latest)
+    if (pair?.winner.type === 'track.file' && !await mesh.versions.ready(uid, pair, true))
+      throw badRequest('Дождитесь обеих версий файла')
+    if (!journal.resolve(uid, req.body.latest, req.body.choice, req.body.alternative)) throw badRequest('Варианты изменились')
+    await mesh.drain(uid)
+    return meshConflicts(uid)
+  })
+  app.post<{ Body: { url: string; code: string } }>('/api/sync/peers', {
+    schema: { body: { type: 'object', required: ['url','code'], properties: {
+      url: { type: 'string', maxLength: 512 }, code: { type: 'string', pattern: '^[0-9]{6}$' },
+    } } },
+  }, async (req) => {
+    const uid = peerOwner(req)
+    try { await mesh.connect(uid, req.body.url, req.body.code, publicUrl, auth) }
+    catch { throw badRequest('Не удалось подключить сервер Mesh') }
+    return mesh.list(uid)
+  })
+  app.delete<{ Params: { node: string } }>('/api/sync/peers/:node', async (req) => {
+    const uid = peerOwner(req)
+    await mesh.disconnect(uid, req.params.node)
+    return mesh.list(uid)
+  })
+  const incomingNode = (req: FastifyRequest) => {
+    const row = req.tokenId && db.prepare('SELECT node FROM mesh_inbound WHERE token=?').get(req.tokenId)
+    if (!row) throw forbidden('Требуется сервер Mesh')
+    return String(row.node)
+  }
+  app.post<{ Body: { url: string; token: string } }>('/api/sync/accept', async (req, reply) => {
+    const node = incomingNode(req)
+    if (typeof req.body?.url !== 'string' || !/^[0-9a-f]{48}$/.test(req.body.token)) throw badRequest('Неверные данные')
+    try { await mesh.accept(me(req), req.body.token, req.body.url, node, req.tokenId!) }
+    catch { throw badRequest('Подключение не подтверждено') }
+    return reply.code(204).send()
+  })
+  app.post<{ Body: { hash: string; revoke: boolean } }>('/api/sync/grant', async (req, reply) => {
+    incomingNode(req)
+    if (!/^[0-9a-f]{64}$/.test(req.body?.hash) || typeof req.body.revoke !== 'boolean' || !await mesh.ownsIncoming(me(req), req.tokenId!))
+      throw forbidden('Неверный сервер')
+    // Keep tombstones until the parent is deleted so late renewals cannot resurrect a revoked grant.
+    db.prepare(`INSERT INTO mesh_grants(parent,hash,expires) VALUES(?,?,?)
+      ON CONFLICT(hash) DO UPDATE SET expires=excluded.expires WHERE parent=excluded.parent AND expires>0`)
+      .run(req.tokenId!, req.body.hash, req.body.revoke ? 0 : Date.now()+86400000 * 7)
+    return reply.code(204).send()
+  })
+  app.post<{ Body: { code: string; name?: string; kind?: string; peerNode?: string } }>(
     '/api/sync/pair',
     {
       schema: {
         body: {
           type: 'object',
           required: ['code'],
-          properties: { code: { type: 'string', minLength: 6, maxLength: 20 }, name: { type: 'string', maxLength: 200 }, kind: { type: 'string', maxLength: 20 } },
+          properties: { peerNode: { type:'string', pattern:'^[a-zA-Z0-9_-]{12}$' }, code: { type: 'string', minLength: 6, maxLength: 20 }, name: { type: 'string', maxLength: 200 }, kind: { type: 'string', maxLength: 20 } },
         },
       },
     },
@@ -1161,7 +1322,13 @@ export async function buildApp(
         throw new HttpError(401, 'unauthorized', 'Код неверный или устарел')
       }
       pairAttempts.ok(key)
-      const { token } = auth.create(owner, tokenName(req))
+      if (req.body.kind === 'replica') {
+        if (!req.body.peerNode || req.body.peerNode === journal.node || auth.user(owner)?.role !== 'owner') throw forbidden('Нужен владелец второго сервера')
+        const pair = auth.create(owner, 'MUSICH Mesh ' + req.body.peerNode)
+        db.prepare('INSERT INTO mesh_inbound(token,node) VALUES(?,?)').run(pair.id, req.body.peerNode)
+        return { key:pair.token, node:journal.node, name:lib.serverName() }
+      }
+      const { token } = auth.create(owner, tokenName(req), req.body.kind === 'web' ? 'web' : req.body.kind === 'app' ? 'app' : 'key')
       return { key: token, node: journal.node, name: lib.serverName() }
     },
   )
@@ -1174,6 +1341,8 @@ export async function buildApp(
       .get(me(req), hash) as { id: string } | undefined
     const tf = row && lib.trackFile(me(req), row.id)
     if (tf) return sendRanged(req, reply.header('Content-Type', AUDIO_MIME[tf.format] ?? 'application/octet-stream'), tf.path, `"${hash}"`)
+    const archived = await mesh.versions.playable(me(req), hash)
+    if (archived) return sendRanged(req, reply.header('Content-Type', AUDIO_MIME[archived.format] ?? 'application/octet-stream'), archived.path, `"${hash}"`)
     const c = journal.coverFile(me(req), hash)
     if (c && existsSync(c.path)) return sendRanged(req, reply.header('Content-Type', c.mime), c.path, `"${hash}"`)
     throw notFound('Файла с таким отпечатком здесь нет')
@@ -1186,15 +1355,75 @@ export async function buildApp(
     return sendImage(reply, small ? { path: small, mime: 'image/webp' } : img, req)
   }
   app.get<{ Params: { id: string } }>('/api/tracks/:id/cover', async (req, reply) => sendCover(req, reply, lib.trackCover(me(req), req.params.id)))
-  // текст песни: .lrc рядом с файлом или из тегов → { lyrics: строка LRC/обычный текст | null }
+  audioInspections(app, db, lib, me)
+  app.get('/api/library/inspections', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
+    return db.prepare(`SELECT c.track_id AS id, c.version, c.file, c.lyrics, c.checked_at AS checkedAt
+      FROM library_checks c JOIN tracks t ON t.id=c.track_id AND t.user_id=c.user_id
+      WHERE c.user_id=? AND t.status='available'`).all(me(req))
+  })
+  // Меняется только отчёт. Пропавшие файлы из библиотеки не удаляются.
+  app.post<{ Body: { ids: string[]; lyrics?: boolean } }>('/api/library/inspect', {
+    schema: { body: { type: 'object', required: ['ids'], additionalProperties: false, properties: {
+      ids: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 128 } },
+      lyrics: { type: 'boolean' },
+    } } },
+  }, async (req) => {
+    const uid = me(req)
+    const result = []
+    const remember = db.prepare(`INSERT INTO library_checks(user_id,track_id,version,file,lyrics,checked_at)
+      SELECT user_id,id,?,?,?,? FROM tracks WHERE user_id=? AND id=? AND status='available'
+      ON CONFLICT(user_id,track_id) DO UPDATE SET version=excluded.version, file=excluded.file,
+        lyrics=excluded.lyrics, checked_at=excluded.checked_at`)
+    for (const id of req.body.ids) {
+      const track = lib.track(uid, id)
+      if (!track || track.status !== 'available') {
+        result.push({ id, file: 'unknown' })
+        continue
+      }
+      const record = (file: string, lyrics?: boolean) => {
+        result.push({ id, file, lyrics })
+        if (!req.body.lyrics) return
+        // Те же признаки, что в web/src/lib/libraryHealth.ts. Порядок и лайки не влияют.
+        const version = JSON.stringify([track.hash, track.size, track.title, track.artist, track.album, track.year, track.genre])
+        remember.run(version, file, lyrics == null ? null : Number(lyrics), Date.now(), uid, id)
+      }
+      const file = lib.trackFile(uid, id)
+      if (!file) {
+        record('missing')
+        continue
+      }
+      let state: 'size' | 'ok' | 'unknown' = 'unknown'
+      let lyrics: boolean | undefined
+      try {
+        const info = await stat(file.path)
+        state = !info.isFile() || !info.size || info.size !== file.size ? 'size' : 'ok'
+        if (req.body.lyrics && state === 'ok') lyrics = !!track.lyrics || !!(await readLyrics(file.path, true))
+      } catch {
+        state = 'unknown'
+      }
+      record(state, lyrics)
+    }
+    return result
+  })
+
+  app.patch<{ Params: { id: string }; Body: { genre?: string; lyrics?: string } }>('/api/tracks/:id/details', {
+    schema: { body: { type: 'object', additionalProperties: false, minProperties: 1, properties: {
+      genre: { type: 'string', maxLength: 240 }, lyrics: { type: 'string', minLength: 1, maxLength: 150000 },
+    } } },
+  }, async req => lib.setDetails(me(req), req.params.id, req.body))
+
+  // Выбранный пользователем текст имеет приоритет над .lrc и тегами.
   app.get<{ Params: { id: string } }>('/api/tracks/:id/lyrics', async (req) => {
+    const track = lib.track(me(req), req.params.id)
+    if (track?.status === 'available' && track.lyrics) return { lyrics: track.lyrics }
     const tf = lib.trackFile(me(req), req.params.id)
     if (!tf) throw notFound('Трек не найден')
     return { lyrics: await readLyrics(tf.path) }
   })
 
   app.delete<{ Params: { id: string } }>('/api/tracks/:id', async (req, reply) => {
-    await lib.deleteTrack(me(req), req.params.id)
+    await lib.deleteTrack(me(req), req.params.id, true)
     return reply.code(204).send()
   })
 
@@ -1206,10 +1435,10 @@ export async function buildApp(
   )
 
   // своя обложка альбома — во все его файлы
-  app.post<{ Body: { album: string } }>(
+  app.post<{ Body: { album: string; ids?: string[] } }>(
     '/api/albums/embed-cover',
-    { schema: { body: { type: 'object', required: ['album'], properties: { album: { type: 'string', minLength: 1 } } } } },
-    async (req) => lib.embedAlbumCover(me(req), req.body.album),
+    { schema: { body: { type: 'object', required: ['album'], properties: { album: { type: 'string', minLength: 1 }, ids: { type: 'array', minItems: 1, maxItems: 50000, items: { type: 'string', pattern: '^[a-f0-9]{16}$' } } } } } },
+    async (req) => lib.embedAlbumCover(me(req), req.body.album, req.body.ids),
   )
 
   // ---- конфликты ----
@@ -1361,8 +1590,8 @@ export async function buildApp(
 
   app.get('/api/trash', async (req) => lib.listTrash(me(req)))
   app.post<{ Params: { id: string } }>('/api/trash/:id/restore', async (req) => lib.restoreTrash(me(req), req.params.id))
-  app.delete<{ Params: { id: string } }>('/api/trash/:id', async (req, reply) => {
-    await lib.purgeTrash(me(req), req.params.id)
+  app.delete<{ Params: { id: string }; Querystring: { at?: string } }>('/api/trash/:id', async (req, reply) => {
+    await lib.purgeTrash(me(req), req.params.id, req.query.at)
     return reply.code(204).send()
   })
   app.delete('/api/trash', async (req, reply) => {
@@ -1399,14 +1628,24 @@ export async function buildApp(
     async (req) => lib.renameArtist(me(req), req.body.from, req.body.to),
   )
 
+  app.post<{ Params: { id: string }; Body: { after: string | null } }>(
+    '/api/tracks/:id/order',
+    { schema: { body: { type: 'object', required: ['after'], additionalProperties: false, properties: { after: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] } } } } },
+    async (req) => {
+      if (!journal.move(me(req), req.params.id, req.body.after)) throw notFound('Трек или сосед не найден')
+      return { ok: true }
+    },
+  )
+
   // Перенос трека на другой номер (тег «№»): треки между старым и новым номером сдвигаются, их файлы переписываются
   app.post<{ Params: { id: string }; Body: { number: number } }>(
     '/api/tracks/:id/number',
     { schema: { body: { type: 'object', required: ['number'], properties: { number: { type: 'integer', minimum: 1, maximum: 999999 } } } } },
-    async (req) => lib.moveTrackNumber(me(req), req.params.id, req.body.number),
+    async () => { throw new HttpError(409, 'legacy_numbering_disabled', 'Обновите приложение: порядок треков теперь хранится в MUSICH') },
   )
 
   // Пронумеровать библиотеку подряд 1…N (закрыть дыры, развести одинаковые номера). Идёт в фоне
+  app.get('/api/tracks/renumber/status', async (req) => lib.numberingStatus(me(req)))
   app.post('/api/tracks/renumber', async (req, reply) => reply.code(202).send(lib.renumberAll(me(req))))
 
   // ---- история прослушиваний ----
@@ -1482,6 +1721,12 @@ export async function buildApp(
 
   type CoverParams = { Params: { kind: string; key: string } }
 
+  app.put<{ Params: { hash: string } }>('/api/sync/assets/:hash', async (req, reply) => {
+    const { mime, data } = imageBody(req)
+    if (!await mesh.stage(me(req), req.params.hash, mime, data)) throw badRequest('Неверный отпечаток обложки')
+    return reply.code(204).send()
+  })
+
   app.put<CoverParams>('/api/covers/:kind/:key', async (req, reply) => {
     const { mime, data } = imageBody(req)
     await lib.setCover(me(req), coverKind(req.params.kind), req.params.key, mime, data)
@@ -1509,11 +1754,17 @@ export async function buildApp(
 
   // ---- синхронизация ----
 
-  app.get<{ Querystring: { since?: number } }>(
+  app.get<{ Querystring: { since?: number; mesh?: number; relay?: number; peers?: number } }>(
     '/api/changes',
-    { schema: { querystring: { type: 'object', properties: { since: { type: 'integer', minimum: 0, default: 0 } } } } },
-    async (req) => lib.changes(me(req), req.query.since ?? 0),
+    { schema: { querystring: { type: 'object', properties: { since: { type: 'integer', minimum: 0, default: 0 },
+      mesh: { type: 'integer', enum: [0, 1] }, relay: { type: 'integer', minimum: 0 }, peers: { type: 'integer', minimum: 0 } } } } },
+    async (req) => {
+      const uid = me(req)
+      const changes = { ...lib.changes(uid, req.query.since ?? 0), reviews: reviews(db, uid) }
+      return req.query.mesh ? { ...changes, mesh: { ...journal.meshState(uid, req.query.relay, req.query.peers),
+        trashDays: lib.prefs(uid).trashDays, salted: lib.trackIdFor(uid, '0') !== '0' } } : changes
+    },
   )
 
-  return { app, lib, auth, startScan, node: { id: journal.node, name: () => lib.serverName() } }
+  return { app, lib, auth, startScan, mesh, node: { id: journal.node, name: () => lib.serverName() } }
 }

@@ -39,7 +39,9 @@ public class MusichWidget extends AppWidgetProvider {
             v.setImageViewResource(R.id.widget_cover, R.mipmap.ic_launcher);
         }
         v.setImageViewResource(R.id.widget_play, NowPlayingService.playing && live ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
-        v.setInt(R.id.widget_play, "setColorFilter", NowPlayingService.color);
+        // круг — цвет темы, значок на нём белый
+        v.setInt(R.id.widget_play_bg, "setColorFilter", NowPlayingService.color);
+        v.setInt(R.id.widget_play, "setColorFilter", 0xFFFFFFFF);
 
         PendingIntent open = PendingIntent.getActivity(ctx, 10,
             new Intent(ctx, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK),

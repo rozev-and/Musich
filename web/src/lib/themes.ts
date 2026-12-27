@@ -99,7 +99,7 @@ const tinted = (id: string, hue: number, sat: number, accent: string): Palette =
   },
   dark: {
     page: `hsl(${hue} ${sat}% 3%)`,
-    dot: `hsl(${hue} ${sat * 0.6}% 9%)`,
+    dot: `hsl(${hue} ${sat * 0.75}% 20%)`,
     card: `hsl(${hue} ${sat * 0.8}% 7%)`,
     card2: `hsl(${hue} ${sat * 0.6}% 11%)`,
     card3: `hsl(${hue} ${sat * 0.5}% 16%)`,
@@ -117,9 +117,17 @@ const gradient = (id: string, hue: number, accent: string, light: string, darkSp
   return {
     ...p,
     light: { ...p.light, ...lightWidgets(hue, 40), page: '#f2f0f4', dot: 'rgb(0 0 0 / .1)', gradient: light },
-    dark: { ...p.dark, page: darkBase, dot: 'rgb(255 255 255 / .07)', border: 'rgb(255 255 255 / .06)', gradient: mesh(darkSpots) },
+    dark: {
+      ...p.dark,
+      page: darkBase,
+      dot: 'rgb(255 255 255 / .14)',
+      border: 'rgb(255 255 255 / .06)',
+      gradient: mesh(darkSpots),
+    },
   }
 }
+
+const newYearColors = { berry: '#ae0109', fir: '#1e4116', gingerbread: '#eac787' }
 
 export const PALETTES: Palette[] = [
   {
@@ -129,7 +137,24 @@ export const PALETTES: Palette[] = [
       page: '#e8e8e6', dot: '#cfcfcc', card: '#fafaf8', card2: '#efefec', card3: '#e5e5e1', line: '#dcdcd8', dotOff: '#d2d2ce',
       border: 'rgb(0 0 0 / .05)', ...LIGHT_TEXT,
     },
-    dark: { page: '#000000', dot: '#161616', card: '#111111', card2: '#1b1b1b', card3: '#272727', line: '#252525', border: '#1f1f1f' },
+    dark: { page: '#000000', dot: '#1e1e1e', card: '#111111', card2: '#1b1b1b', card3: '#272727', line: '#252525', border: '#1f1f1f' },
+  },
+  {
+    id: 'newYear',
+    accent: mix(newYearColors.berry, newYearColors.gingerbread, .18),
+    lightAccent: newYearColors.berry,
+    light: {
+      page: '#e9e2ce', dot: '#bfc6aa',
+      gradient: mesh(['#dae2c8', '#f3ddb5', '#e7cfaa']),
+      card: '#fbfaf7', card2: '#f1f0ec', card3: '#e6e7e3', line: '#deddd9', border: '#e4dcc7',
+      ink: newYearColors.fir, inkMuted: '#576044', fg: '#23351d', muted: '#5e654f', dotOff: '#d9deca',
+    },
+    dark: {
+      page: '#0d180b', dot: '#2d4025',
+      gradient: mesh([newYearColors.fir, '#202d17', '#392618']),
+      card: '#1a1f19', card2: '#262c24', card3: '#333a31', line: '#383e36', border: '#33482b',
+      ink: '#fff0d4', inkMuted: '#c4bea4', fg: '#fff0d4', muted: '#c4bea4', dotOff: '#35492d',
+    },
   },
   tinted('blue', 218, 45, '#2f6bff'),
   tinted('orange', 24, 50, '#ff6a13'),
@@ -145,7 +170,7 @@ export const PALETTES: Palette[] = [
       page: '#ececec', dot: '#d4d4d4', card: '#ffffff', card2: '#f2f2f2', card3: '#e8e8e8', line: '#e0e0e0', dotOff: '#d6d6d6',
       border: 'rgb(0 0 0 / .06)', ...LIGHT_TEXT,
     },
-    dark: { page: '#000000', dot: '#121212', card: '#0a0a0a', card2: '#161616', card3: '#232323', line: '#1e1e1e', border: '#1a1a1a' },
+    dark: { page: '#000000', dot: '#1c1c1c', card: '#0a0a0a', card2: '#161616', card3: '#232323', line: '#1e1e1e', border: '#1a1a1a' },
   },
   gradient('sunset', 320, '#ff7a3d', linear(135, ['#ffd6b8', '#f6c6e2', '#d8c8ff']), ['#8a2e10', '#7a1658', '#33166e'], '#09050b'),
   gradient('aurora', 200, '#22d3ee', linear(160, ['#c8f2e4', '#c6dbff', '#e2d0ff']), ['#0b6650', '#0e3478', '#421670'], '#02070a'),
@@ -291,7 +316,7 @@ export const PALETTES: Palette[] = [
     dark: {
       page: '#141414', dot: 'rgb(255 255 255 / .05)', gradient: mesh(['#0d2a52', '#141414', '#16204a']),
       card: '#222222', card2: '#2c2d2e', card3: '#363738', line: '#363738', border: 'rgb(255 255 255 / .06)', dotOff: '#424344',
-      ink: '#e1e3e6', inkMuted: '#76787a', fg: '#e1e3e6', muted: '#76787a',
+      ink: '#e1e3e6', inkMuted: '#76787a', fg: '#e1e3e6', muted: '#b3c2d5',
     },
   },
   darkOnly({
@@ -315,6 +340,7 @@ const soft = (hue: number, sat: number) => ({
 })
 const THEME_SEL: Record<string, { sel?: string; lightSel?: string }> = {
   nothing: { sel: '#3a3a3a', lightSel: '#d6d6d2' },
+  newYear: { sel: newYearColors.gingerbread, lightSel: newYearColors.gingerbread },
   mono: { sel: '#3a3a3a', lightSel: '#d6d6d6' },
   blue: soft(218, 45),
   orange: soft(24, 50),
@@ -354,7 +380,7 @@ export const effectiveTheme = (p: Palette, theme: Theme): Theme => (p.darkOnly ?
 
 /** Темы по группам в настройках; свои — отдельной группой в конце */
 export const PALETTE_GROUPS = [
-  { id: 'solid', ids: ['nothing', 'blue', 'orange', 'violet', 'terminal', 'sakura', 'sand', 'mono'] },
+  { id: 'solid', ids: ['nothing', 'newYear', 'blue', 'orange', 'violet', 'terminal', 'sakura', 'sand', 'mono'] },
   { id: 'gradient', ids: ['sunset', 'aurora', 'neon', 'lava', 'mint', 'midnight', 'peach'] },
   { id: 'services', ids: ['yandex', 'vk', 'spotify', 'steam2026', 'steam1990', 'linux', 'matrix', 'google', 'minecraft', 'obsidian', 'claude'] },
 ] as const

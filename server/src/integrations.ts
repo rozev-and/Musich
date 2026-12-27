@@ -143,7 +143,7 @@ export class Integrations {
         service: s,
         configured: s === 'yandex' || s === 'vk' || (!!c.clientId && (s !== 'youtube' || !!c.clientSecret)),
         connected,
-        canSync: s !== 'vk' && connected,
+        canSync: s === 'yandex' ? !!c.accessToken || !!c.links?.length : s !== 'vk' && connected,
         ...(c.account ? { account: c.account } : {}),
         ...(c.syncedAt ? { syncedAt: c.syncedAt } : {}),
         ...(cmp ? { total: cmp.total, missing: cmp.total - cmp.matched } : {}),
@@ -313,6 +313,9 @@ export class Integrations {
   /** Забрать из сервиса лайки и плейлисты и запомнить */
   async sync(uid: string, s: Service): Promise<IntegrationStatus> {
     if (s === 'vk') throw badRequest('Список VK присылает расширение браузера: «Забрать сейчас» — в нём')
+    const source = this.conf(uid, s)
+    if (s === 'yandex' && !source.accessToken && !source.links?.length)
+      return this.status(uid).find((x) => x.service === s)!
     const tracks = new Map<string, RemoteTrack>()
     const add: Add = (id, title, artists, album, list, extra) => {
       if (!id || !title) return
@@ -329,6 +332,8 @@ export class Integrations {
       this.save(uid, s, { error: (e as Error).message })
       throw e
     }
+    // Список, вставленный вручную, мог измениться, пока шёл запрос.
+    for (const t of this.snapshot(uid, s)) if (t.id.startsWith('imp:')) tracks.set(t.id, t)
     setUserSetting(this.lib.db, uid, `integration:${s}:tracks`, JSON.stringify([...tracks.values()]))
     this.save(uid, s, { syncedAt: new Date().toISOString(), error: undefined })
     return this.status(uid).find((x) => x.service === s)!
@@ -526,6 +531,10 @@ export class Integrations {
     }
     for (const r of liked) put(r, null)
     for (const l of lists) for (const r of l.tracks) put(r, l.name.trim() || 'VK')
+    for (const t of this.snapshot(uid, 'vk')) if (t.id.startsWith('imp:')) {
+      const current = tracks.get(t.id)
+      tracks.set(t.id, current ? { ...current, lists: [...new Set([...t.lists, ...current.lists])] } : t)
+    }
     setUserSetting(this.lib.db, uid, 'integration:vk:tracks', JSON.stringify([...tracks.values()]))
     this.save(uid, 'vk', { syncedAt: new Date().toISOString(), error: undefined, account: this.conf(uid, 'vk').account ?? 'VK' })
     return this.status(uid).find((x) => x.service === 'vk')!
@@ -536,7 +545,7 @@ export class Integrations {
   /** Список «исполнитель — название» под именем list: заменяет прежний список с тем же именем */
   importList(uid: string, s: Service, list: string, rows: { artist: string; title: string }[]): IntegrationStatus {
     const name = list.trim() || 'Список'
-    const byId = new Map(this.snapshot(uid, s).map((t) => [t.id, { ...t, lists: t.lists.filter((l) => l !== name) }]))
+    const byId = new Map(this.snapshot(uid, s).map((t) => [t.id, { ...t, lists: t.id.startsWith('imp:') ? t.lists.filter((l) => l !== name) : t.lists }]))
     for (const r of rows) {
       const title = r.title?.trim()
       if (!title) continue

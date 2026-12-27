@@ -29,6 +29,7 @@ export const artistImage = (name: string, list: Track[], covers: Covers) =>
 export const albumEdit = (name: string, list: Track[]): CoverEdit => ({
   key: `album:${name}`,
   kind: 'album',
+  trackIds: list.filter(t => t.album === name).map(t => t.id),
   title: name,
   fallback: list.find((t) => t.cover)?.cover,
 })

@@ -9,11 +9,12 @@ export interface JournalEvent {
   node: string
   n: number
   hlc: string
-  type: 'like.set' | 'playlist.create' | 'playlist.delete' | 'playlist.set' | 'playlist.add' | 'playlist.remove' | 'playlist.move'
+  type: 'library.move' | 'like.set' | 'playlist.create' | 'playlist.delete' | 'playlist.set' | 'playlist.add' | 'playlist.remove' | 'playlist.move'
+    | 'track.add' | 'track.set' | 'track.reset' | 'track.file' | 'track.delete' | 'track.restore' | 'track.purge' | 'play' | 'cover.set' | 'cover.clear' | 'relay.skip'
   key: string
   field: string
   value?: unknown
-  base: null
+  base: string | null
 }
 
 const NODE_KEY = 'musich-node-id'
@@ -58,7 +59,7 @@ const parse = (s: string) => {
   return { ms: Date.parse(iso), c: Number(c) || 0 }
 }
 
-function tick(): string {
+export function tick(): string {
   const now = Date.now()
   clock = now > clock.ms ? { ms: now, c: 0 } : { ms: clock.ms, c: clock.c + 1 }
   return fmt(clock)
@@ -98,7 +99,7 @@ export function remap(map: Map<string, string>) {
   const list = pending().map((e) => {
     const key = swap(e.key) as string
     let value = e.value
-    if (value && typeof value === 'object' && 'track' in value) {
+    if (value && typeof value === 'object' && ('track' in value || 'after' in value)) {
       const v = value as { track?: string; after?: string | null }
       value = { ...v, track: swap(v.track), after: swap(v.after) }
     }
@@ -134,7 +135,7 @@ export function sendable(): JournalEvent[] {
 
 // ---------- свёртка: события поверх библиотеки ----------
 
-type FoldTrack = { id: string; liked?: boolean; likedAt?: number }
+type FoldTrack = { id: string; liked?: boolean; likedAt?: number; libraryOrder?: number }
 type FoldPlaylist = { id: string; name: string; description: string; trackIds: string[]; position?: number; updatedAt: string; keepOffline: boolean }
 
 /**
@@ -145,10 +146,41 @@ export function fold<T extends FoldTrack, P extends FoldPlaylist>(tracks: T[], p
   if (!events.length) return { tracks, playlists }
   const t = new Map(tracks.map((x) => [x.id, x]))
   const p = new Map<string, P | null>(playlists.map((x) => [x.id, x]))
+  let order: string[] | undefined
   for (const e of events) {
     const ms = parse(e.hlc).ms
     const day = new Date(Number.isFinite(ms) ? ms : Date.now()).toISOString().slice(0, 10)
     switch (e.type) {
+      case 'track.add':
+        // Если трек добавлен после перемещения, он должен остаться выше него.
+        if (order && t.has(e.key)) {
+          order.splice(order.indexOf(e.key), 1)
+          order.unshift(e.key)
+        }
+        break
+      case 'track.reset': {
+        const x = t.get(e.key)
+        if (!x || e.field === 'autoGain') break
+        const base = tracks.find(row => row.id === e.key)
+        const field = e.field as keyof T
+        const value = e.value === undefined ? base?.[field] : e.value ?? undefined
+        t.set(e.key, { ...x, [field]: value, ...(e.field === 'genre' ? { genreEdited: false } : {}) })
+        break
+      }
+      case 'track.set': {
+        const x = t.get(e.key)
+        if (x && ['title','artist','album','year','genre','lyrics'].includes(e.field))
+          t.set(e.key, { ...x, ...(e.field === 'genre' ? { genreEdited: true } : {}), [e.field]: e.field === 'year' && !e.value ? undefined : e.value, edited: true })
+        break
+      }
+      case 'library.move': {
+        const op = (e.value ?? {}) as { after?: string | null }
+        if (!t.has(e.key) || op.after === e.key || (op.after != null && !t.has(op.after))) break
+        order ??= [...t.values()].sort((a, b) => (a.libraryOrder ?? Number.MAX_SAFE_INTEGER) - (b.libraryOrder ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id)).map((x) => x.id)
+        order.splice(order.indexOf(e.key), 1)
+        order.splice(op.after == null ? 0 : order.indexOf(op.after) + 1, 0, e.key)
+        break
+      }
       case 'like.set': {
         const x = t.get(e.key)
         if (x) t.set(e.key, { ...x, liked: e.value === true, likedAt: e.value === true ? ms : undefined })
@@ -186,6 +218,10 @@ export function fold<T extends FoldTrack, P extends FoldPlaylist>(tracks: T[], p
       }
     }
   }
+  order?.forEach((id, i) => {
+    const track = t.get(id)!
+    if (track.libraryOrder !== i + 1) t.set(id, { ...track, libraryOrder: i + 1 })
+  })
   return { tracks: [...t.values()], playlists: [...p.values()].filter((x): x is P => !!x) }
 }
 

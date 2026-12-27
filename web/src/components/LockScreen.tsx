@@ -69,7 +69,7 @@ export function LockScreen() {
       <div className="grid grid-cols-3 gap-5">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
           <button key={d} onClick={() => press(d)} className={key}>
-            <span className="font-dot font-black">{d}</span>
+            <span className="font-number font-black">{d}</span>
           </button>
         ))}
         {bio ? (
@@ -80,7 +80,7 @@ export function LockScreen() {
           <span />
         )}
         <button onClick={() => press('0')} className={key}>
-          <span className="font-dot font-black">0</span>
+          <span className="font-number font-black">0</span>
         </button>
         <button onClick={() => setPin((p) => p.slice(0, -1))} aria-label={t('pin.erase')} className="grid h-20 w-20 place-items-center rounded-full text-ink-muted">
           <Delete size={26} />

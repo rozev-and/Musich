@@ -20,7 +20,8 @@ const ACCOUNT_KEYS = [
   'musich-playback', 'musich-verified-at', 'tunich-player',
   // свой узел журнала у каждого аккаунта: с общим сервер одного аккаунта счёл бы правки другого уже принятыми,
   // и телефон стёр бы их неотправленными
-  'musich-node-id', 'musich-up-rejected',
+  'musich-node-id', 'musich-up-rejected', 'musich-mesh', 'musich-mesh-links', 'musich-mesh-routes',
+  'musich-mesh-background',
   // вид библиотеки (скрытые альбомы и артисты — из его библиотеки) и «не записывать историю» — тоже его
   'musich-ui', 'musich-history-paused',
 ]

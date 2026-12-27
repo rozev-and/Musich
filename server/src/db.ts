@@ -578,6 +578,138 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE devices ADD COLUMN info TEXT;
   `,
+  // 25: версия звука и обложки — отпечаток файла, каким его стоит скачивать. Правка одних тегов (номер, название,
+  // артист) её не меняет: телефон оставляет уже скачанный файл, а не качает его заново. Меняется, когда в файл вшили
+  // обложку или файл заменили. Для уже скачанных — нынешний отпечаток, чтобы после обновления ничего не перекачивалось
+  `
+  ALTER TABLE tracks ADD COLUMN media_hash TEXT;
+  UPDATE tracks SET media_hash = hash;
+  `,
+  // 26: отдельная позиция MUSICH, исходный порядок берём из текущей сортировки по номеру файла.
+  `
+  ALTER TABLE tracks ADD COLUMN library_order INTEGER;
+  UPDATE counters SET value = value + 1 WHERE name = 'seq';
+  WITH ordered AS (
+    SELECT id, ROW_NUMBER() OVER (
+      PARTITION BY user_id
+      ORDER BY track_no IS NULL, track_no, title COLLATE NOCASE, id
+    ) AS position
+    FROM tracks
+  )
+  UPDATE tracks SET library_order = (SELECT position FROM ordered WHERE ordered.id = tracks.id), seq = (SELECT value FROM counters WHERE name = 'seq');
+  CREATE INDEX tracks_user_library_order ON tracks (user_id, status, library_order);
+  `,
+  // 27: исходная расстановка для повторного применения перестановок, пришедших не по времени.
+  // Старые события уже учтены в снимке. Сам порядок, seq и теги при обновлении не меняются.
+  `
+  ALTER TABLE tracks ADD COLUMN order_seed INTEGER;
+  ALTER TABLE tracks ADD COLUMN order_born TEXT;
+  UPDATE tracks SET order_seed = library_order;
+  CREATE INDEX tracks_seed ON tracks (user_id, order_seed);
+  CREATE INDEX tracks_rank ON tracks (user_id, library_order);
+  ALTER TABLE events ADD COLUMN replay_order INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX events_moves ON events (user_id, hlc, node, n) WHERE replay_order = 1;
+  CREATE INDEX events_waiting ON events (user_id) WHERE replay_order = 2;
+  CREATE INDEX events_user_clock ON events (user_id, hlc);
+  `,
+  // 28: операции, которым после записи журнала нужен файл, переживают перезапуск.
+  `
+  CREATE TABLE mesh_work (
+    user_id TEXT NOT NULL, event_id TEXT NOT NULL,
+    PRIMARY KEY (user_id,event_id),
+    FOREIGN KEY (user_id,event_id) REFERENCES events(user_id,id) ON DELETE CASCADE
+  );
+  CREATE INDEX events_playlists ON events(user_id,key,hlc,node,n) WHERE type GLOB 'playlist.*';
+  `,
+  // 29: последний список локальных треков, только для отображения в Mesh.
+  `
+  CREATE TABLE device_libraries (
+    device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    node TEXT, ids TEXT NOT NULL, reported_at TEXT NOT NULL
+  );
+  `,
+  // 30: тип входа не зависит от названия браузера или модели устройства.
+  `
+  ALTER TABLE tokens ADD COLUMN client TEXT CHECK (client IN ('web', 'app', 'key'));
+  CREATE INDEX web_idle ON tokens(last_used_at) WHERE client = 'web';
+  `,
+  // 31: explicit session ownership, pairwise LAN trust and scoped replica credentials.
+  `
+  CREATE TABLE mesh_clients (
+    token TEXT PRIMARY KEY REFERENCES tokens(id) ON DELETE CASCADE,
+    device TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    node TEXT
+  );
+  CREATE INDEX mesh_devices ON mesh_clients(device);
+  CREATE TABLE mesh_inbound (
+    token TEXT PRIMARY KEY REFERENCES tokens(id) ON DELETE CASCADE,
+    node TEXT NOT NULL
+  );
+  CREATE TABLE mesh_grants (
+    parent TEXT NOT NULL REFERENCES mesh_inbound(token) ON DELETE CASCADE,
+    hash TEXT PRIMARY KEY, expires INTEGER NOT NULL
+  );
+  CREATE TABLE mesh_access (
+    token TEXT NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+    node TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(token,node)
+  );
+  CREATE TABLE mesh_revocations (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    node TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(user_id,node,hash)
+  );
+  CREATE TRIGGER mesh_revoke BEFORE DELETE ON tokens
+    WHEN EXISTS(SELECT 1 FROM users WHERE id=OLD.user_id)
+    BEGIN
+      INSERT OR IGNORE INTO mesh_revocations(user_id,node,hash)
+        SELECT OLD.user_id,node,hash FROM mesh_access WHERE token=OLD.id;
+    END;
+  `,
+  `ALTER TABLE tracks ADD COLUMN genre TEXT;`,
+  // 33: v26 положила маленькие номера в начало, хотя туда добавляются новые треки.
+  // Определяем старое направление по исходному снимку, не по ручным перестановкам.
+  // Меняем местами только позиции старого импорта. Новые записи сохраняют свои места.
+  `
+  CREATE TEMP TABLE old_direction AS
+    WITH seeds AS (
+      SELECT user_id, track_no, lag(track_no) OVER (PARTITION BY user_id ORDER BY order_seed, id) AS prev
+      FROM tracks WHERE order_born IS NULL AND order_seed IS NOT NULL AND track_no IS NOT NULL
+    )
+    SELECT user_id FROM seeds GROUP BY user_id
+      HAVING sum(CASE WHEN track_no > prev THEN 1 WHEN track_no < prev THEN -1 ELSE 0 END) > 0;
+  CREATE TEMP TABLE old_positions AS
+    SELECT user_id, id, library_order,
+      row_number() OVER (PARTITION BY user_id ORDER BY library_order, id DESC) AS forward,
+      row_number() OVER (PARTITION BY user_id ORDER BY library_order DESC, id) AS backward
+    FROM tracks WHERE user_id IN (SELECT user_id FROM old_direction)
+      AND order_born IS NULL AND replaced_by IS NULL;
+  CREATE UNIQUE INDEX old_positions_rank ON old_positions(user_id, forward);
+  UPDATE counters SET value = value + 1 WHERE name = 'seq' AND EXISTS (SELECT 1 FROM old_direction);
+  UPDATE tracks SET library_order = dst.library_order, seq = (SELECT value FROM counters WHERE name = 'seq')
+    FROM old_positions AS src JOIN old_positions AS dst ON src.user_id = dst.user_id AND src.backward = dst.forward
+    WHERE tracks.user_id = src.user_id AND tracks.id = src.id;
+  -- Как в v27, фиксируем итог с ручными правками. Журнал остаётся, ожидающие события не трогаем.
+  UPDATE tracks SET order_seed = library_order, order_born = NULL WHERE user_id IN (SELECT user_id FROM old_direction);
+  UPDATE events SET replay_order = 0 WHERE replay_order = 1 AND user_id IN (SELECT user_id FROM old_direction);
+  DROP TABLE old_positions;
+  DROP TABLE old_direction;
+  `,
+  // Отчёт проверки принадлежит аккаунту и конкретной копии на этом сервере.
+  `
+  CREATE TABLE library_checks (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, file TEXT NOT NULL, lyrics INTEGER, checked_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, track_id)
+  );
+  `,
+  `
+  CREATE TABLE audio_checks (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    hash TEXT NOT NULL, algorithm INTEGER NOT NULL, result TEXT NOT NULL,
+    PRIMARY KEY (user_id, track_id)
+  );
+  `,
 ]
 
 export function getSetting(db: Db, key: string): string | undefined {

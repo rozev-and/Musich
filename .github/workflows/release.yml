@@ -3,7 +3,7 @@
 #   - приложение для ПК (desktop/, Tauri) — MUSICH-PC-Setup.exe и MUSICH-PC-Setup-<версия>.exe;
 #   - приложение для Android — MUSICH.apk и MUSICH-<версия>.apk, подписанные ключом из секретов
 #     ANDROID_KEYSTORE (файл .jks в base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
-#     Нет секретов — APK в релиз не попадает (у форков, например);
+#     При отсутствии подписи публикация останавливается.
 #   - Docker-образ для ПК и Raspberry Pi (amd64 + arm64) — ghcr.io/<владелец>/musich:<версия> и :latest,
 #     и тот же образ на Docker Hub (<логин>/musich), если заданы секреты DOCKERHUB_USERNAME и DOCKERHUB_TOKEN;
 # Кнопки «Скачать» в README ведут сюда: releases/latest/download/MUSICH-Setup.exe и ghcr.io/…/musich:latest.
@@ -24,7 +24,43 @@ permissions:
   attestations: write
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Версии и файлы выпуска
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          const read = path => readFileSync(path, 'utf8')
+          const version = JSON.parse(read('server/package.json')).version
+          if (process.env.GITHUB_REF !== 'refs/tags/v' + version) throw Error('Expected tag v' + version)
+          for (const dir of ['web','desktop','server','sync']) {
+            const lock = JSON.parse(read(dir + '/package-lock.json'))
+            if ([JSON.parse(read(dir + '/package.json')).version,lock.version,lock.packages[''].version].some(x => x !== version))
+              throw Error('Version mismatch in ' + dir)
+          }
+          if (JSON.parse(read('desktop/src-tauri/tauri.conf.json')).version !== version ||
+              !read('desktop/src-tauri/Cargo.toml').includes('version = "' + version + '"') ||
+              !read('web/android/app/build.gradle').includes('versionName "' + version + '"')) throw Error('Native version mismatch')
+          JS
+      - name: Тесты сервера, интерфейса и клиента синхронизации
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          for dir in server web sync; do npm ci --prefix "$dir" --no-fund --no-audit; done
+          npm run typecheck --prefix server
+          npm test --prefix server
+          npm run build --prefix web
+          node --test "web/test/*.test.mjs"
+          npm test --prefix sync
+
   windows:
+    needs: checks
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,34 +87,15 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: deploy/windows/out/MUSICH-Setup*.exe
-      # Текст релиза — ссылка «что изменилось с прошлой версии». Задаём явно, а не generate_release_notes: тот при
-      # каждой пересборке дописывал заметки к уже имеющимся, и «Full Changelog» в релизе множился
-      - name: Текст релиза
-        id: notes
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          prev="$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | sort -V | awk -v t="$TAG" '$0 == t { print p; exit } { p = $0 }')"
-          if [ -n "$prev" ]; then
-            echo "body=**Full Changelog**: https://github.com/$REPO/compare/$prev...$TAG" >> "$GITHUB_OUTPUT"
-          else
-            echo "body=**Full Changelog**: https://github.com/$REPO/commits/$TAG" >> "$GITHUB_OUTPUT"
-          fi
-      - name: В релиз
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          body: ${{ steps.notes.outputs.body }}
-          # «Последний релиз» — самый новый по версии и дате создания: пересборка старого тега его не перехватит
-          # (на него смотрят проверка обновлений в MUSICH и кнопки «Скачать» в README)
-          make_latest: legacy
-          files: |
-            deploy/windows/out/MUSICH-Setup.exe
-            deploy/windows/out/MUSICH-Setup-*.exe
-            deploy/windows/out/SHA256SUMS.txt
+          name: musich-server
+          path: deploy/windows/out/
+          if-no-files-found: error
+          retention-days: 3
 
   desktop:
+    needs: checks
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,18 +129,15 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: out/MUSICH-PC-Setup*.exe
-      - name: В релиз
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          # «Последний релиз» — самый новый по версии и дате создания: пересборка старого тега его не перехватит
-          # (на него смотрят проверка обновлений в MUSICH и кнопки «Скачать» в README)
-          make_latest: legacy
-          files: |
-            out/MUSICH-PC-Setup.exe
-            out/MUSICH-PC-Setup-*.exe
-            out/SHA256SUMS-pc.txt
+          name: musich-desktop
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
 
   android:
+    needs: checks
     runs-on: ubuntu-latest
     env:
       KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -136,9 +150,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Нет ключа подписи — пропускаю
+      - name: Проверка ключа подписи
         if: env.KEYSTORE == ''
-        run: echo "::warning::Нет секрета ANDROID_KEYSTORE — APK не собираю"
+        run: |
+          echo "::error::Требуется ключ подписи Android"
+          exit 1
       - name: Зависимости
         if: env.KEYSTORE != ''
         run: npm ci --prefix web --no-audit --no-fund
@@ -172,19 +188,38 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: out/MUSICH*.apk
-      - name: В релиз
-        if: env.KEYSTORE != ''
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          # «Последний релиз» — самый новый по версии и дате создания: пересборка старого тега его не перехватит
-          # (на него смотрят проверка обновлений в MUSICH и кнопки «Скачать» в README)
-          make_latest: legacy
-          files: |
-            out/MUSICH.apk
-            out/MUSICH-*.apk
-            out/SHA256SUMS-android.txt
+          name: musich-android
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+
+  artifacts:
+    needs: [windows, desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: musich-*
+          merge-multiple: true
+          path: out
+      - name: Проверка всех пакетов
+        working-directory: out
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for f in MUSICH-Setup.exe MUSICH-PC-Setup.exe MUSICH.apk; do
+            test -s "$f"
+            cmp "$f" "${f%.*}-$version.${f##*.}"
+          done
+          for sums in SHA256SUMS.txt SHA256SUMS-pc.txt SHA256SUMS-android.txt; do
+            sha256sum --strict -c "$sums"
+          done
 
   docker:
+    needs: artifacts
     runs-on: ubuntu-latest
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -269,3 +304,38 @@ jobs:
             echo "::warning::Не удалось скопировать образ на Docker Hub ($hub). $hint"
             exit 1
           fi
+
+  release:
+    needs: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: musich-*
+          merge-multiple: true
+          path: out
+      - name: Текст релиза
+        id: notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          prev="$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | sort -V | awk -v t="$TAG" '$0 == t { print p; exit } { p = $0 }')"
+          if [ -n "$prev" ]; then
+            echo "body=**Full Changelog**: https://github.com/$REPO/compare/$prev...$TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "body=**Full Changelog**: https://github.com/$REPO/commits/$TAG" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Единый релиз
+        uses: softprops/action-gh-release@v2
+        with:
+          body: ${{ steps.notes.outputs.body }}
+          make_latest: legacy
+          fail_on_unmatched_files: true
+          files: |
+            out/MUSICH-Setup*.exe
+            out/MUSICH-PC-Setup*.exe
+            out/MUSICH*.apk
+            out/SHA256SUMS*.txt

@@ -32,9 +32,10 @@ const app = (mode: string) => {
 export default defineConfig(({ mode }) => ({
   resolve: { alias: app(mode) },
   plugins: [react(), tailwindcss()],
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  define: { __APP_VERSION__: JSON.stringify(mode === 'desktop' ? process.env.MUSICH_BUILD_VERSION || version : version) },
   // окно Tauri открывает сборку с диска; проверку типов делает npm run build:desktop
   server: {
+    fs: { allow: [src('./'), src('../server/src/audioCheck.ts'), src('../server/src/healthReviews.ts')] },
     port: mode === 'desktop' ? 5174 : 5173,
     host: '127.0.0.1',
     // API — на локальный сервер (server/: npm run dev). В проде веб-морду раздаёт сам сервер

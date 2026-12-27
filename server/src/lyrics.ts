@@ -12,13 +12,14 @@ const stamp = (ms: number) => {
   return `[${String(Math.floor(s / 60)).padStart(2, '0')}:${(s % 60).toFixed(2).padStart(5, '0')}]`
 }
 
-export async function readLyrics(path: string): Promise<string | null> {
+export async function readLyrics(path: string, strict = false): Promise<string | null> {
   const lrc = path.replace(/\.[^./\\]+$/, '.lrc')
   if (lrc !== path && existsSync(lrc)) {
     const text = (await readFile(lrc, 'utf8').catch(() => '')).replace(/^﻿/, '').trim()
     if (text) return text
   }
   const meta = await parseFile(path, { skipCovers: true, duration: false }).catch(() => null)
+  if (strict && !meta) throw new Error('Unreadable metadata')
   for (const l of meta?.common.lyrics ?? []) {
     const synced = (l.syncText ?? []).filter((x) => x.text?.trim())
     if (synced.length && synced.every((x) => typeof x.timestamp === 'number')) return synced.map((x) => `${stamp(x.timestamp!)} ${x.text.trim()}`).join('\n')

@@ -153,7 +153,7 @@ describe('треки', () => {
 
     // без изменений — пустой ответ, курсор = since
     const none = (await s.app.inject(`/api/changes?since=${ch.cursor}`)).json() as Changes
-    assert.deepEqual(none, { cursor: ch.cursor, tracks: [], playlists: [], covers: [] })
+    assert.deepEqual(none, { cursor: ch.cursor, tracks: [], playlists: [], covers: [], reviews: {} })
 
     assert.ok(!((await s.app.inject('/api/tracks')).json() as Track[]).some((t) => t.id === track.id))
     assert.equal((await s.app.inject(`/api/tracks/${track.id}`)).json().status, 'deleted')
@@ -393,61 +393,15 @@ describe('переименование и история прослушиван�
     assert.equal((await s.app.inject({ method: 'POST', url: '/api/artists/rename', payload: { from: 'KORD' } })).statusCode, 400)
   })
 
-  test('перенос номера: сдвигаются только треки между старым и новым местом, номер пишется в файл', async () => {
-    const lib = s.lib as unknown as { renameTrack: (id: string, p: { trackNo: number }) => Promise<{ track: Track }> }
-    // пять треков с номерами 101..105
-    const ids: string[] = []
-    for (let n = 1; n <= 5; n++) {
-      const up = (await upload(s, `n${n}.wav`, makeWav(40 + n, { title: `N${n}` }))).track
-      ids.push((await lib.renameTrack(up.id, { trackNo: 100 + n })).track.id)
-    }
-    const numbers = async () => {
-      const all = (await s.app.inject('/api/tracks')).json() as Track[]
-      return Object.fromEntries(all.filter((t) => /^N\d$/.test(t.title)).map((t) => [t.title, t.trackNo]))
-    }
-    assert.deepEqual(await numbers(), { N1: 101, N2: 102, N3: 103, N4: 104, N5: 105 })
-
-    // N5 → 102: N2..N4 сдвигаются вниз, N1 не трогаем
-    const up = await s.app.inject({ method: 'POST', url: `/api/tracks/${ids[4]}/number`, payload: { number: 102 } })
-    assert.equal(up.statusCode, 200, up.body)
-    assert.equal((up.json() as { renamed: unknown[] }).renamed.length, 4)
-    assert.deepEqual(await numbers(), { N1: 101, N5: 102, N2: 103, N3: 104, N4: 105 })
-
-    // N1 → 104: N5, N2, N3 сдвигаются вверх
-    const n1 = ((await s.app.inject('/api/tracks')).json() as Track[]).find((t) => t.title === 'N1')!
-    await s.app.inject({ method: 'POST', url: `/api/tracks/${n1.id}/number`, payload: { number: 104 } })
-    assert.deepEqual(await numbers(), { N5: 101, N2: 102, N3: 103, N1: 104, N4: 105 })
-
-    // номер записан в сам файл: отпечаток файла на диске = hash трека
-    const n1now = ((await s.app.inject('/api/tracks')).json() as Track[]).find((t) => t.title === 'N1')!
-    assert.equal(idOf(await readFile(join(s.uploads, n1now.fileName))), n1now.hash)
-    assert.equal((await s.app.inject({ method: 'POST', url: `/api/tracks/${n1now.id}/number`, payload: { number: 0 } })).statusCode, 400)
-  })
-
-  test('новый трек без номера получает следующий номер в файл; старую версию файла второй раз не заводим', async () => {
-    const all = async () => (await s.app.inject('/api/tracks')).json() as Track[]
-    const max = Math.max(0, ...(await all()).map((t) => t.trackNo ?? 0))
+  test('старый запрос перенумерации не переписывает файл', async () => {
     const wav = makeWav(50, { title: 'Fresh', trackNo: null })
-    const { res, track } = await upload(s, 'Fresh.wav', wav)
-    assert.equal(res.statusCode, 201, res.body)
-    assert.equal(track.trackNo, max + 1)
-    // номер дописан в файл — содержимое другое: id остаётся отпечатком исходного файла, hash — нового
-    assert.equal(track.id, idOf(wav))
-    assert.notEqual(track.hash, idOf(wav))
-    assert.equal(idOf(await readFile(join(s.uploads, track.fileName))), track.hash)
-
-    // тот же исходный файл ещё раз (например, со второго устройства) — это уже существующий трек
+    const { track } = await upload(s, 'Fresh.wav', wav)
+    const response = await s.app.inject({ method: 'POST', url: `/api/tracks/${track.id}/number`, payload: { number: 2 } })
+    assert.equal(response.statusCode, 409)
+    assert.deepEqual(await readFile(join(s.uploads, track.fileName)), wav)
     const again = await upload(s, 'Fresh copy.wav', wav)
     assert.equal(again.res.statusCode, 200)
     assert.equal(again.track.id, track.id)
-    assert.equal((await all()).filter((t) => t.title === 'Fresh').length, 1)
-    // и быстрая проверка перед загрузкой знает, что этот оригинал уже есть
-    assert.equal((await s.app.inject({ method: 'HEAD', url: `/api/tracks/by-hash/${idOf(wav)}` })).statusCode, 200)
-
-    // скан нашёл файл без номера — тоже получает следующий
-    await writeFile(join(s.uploads, 'Scanned.wav'), makeWav(51, { title: 'Scanned', trackNo: null }))
-    await scanLibrary(s.lib)
-    assert.equal((await all()).find((t) => t.title === 'Scanned')!.trackNo, max + 2)
   })
 
   test('порядок плейлистов', async () => {
@@ -509,26 +463,11 @@ describe('сплошная нумерация', () => {
     assert.deepEqual(await numbers(), want)
   }
 
-  test('удалили трек — следующие номера сдвигаются на −1, id переписанных треков прежние', async () => {
+  test('удаление трека не меняет номера остальных файлов', async () => {
     const ids: string[] = []
     for (let n = 1; n <= 4; n++) ids.push((await upload(s, `t${n}.wav`, makeWav(60 + n, { title: `T${n}`, trackNo: n }))).track.id)
     assert.equal((await s.app.inject({ method: 'DELETE', url: `/api/tracks/${ids[1]}` })).statusCode, 204)
-    await waitFor({ T1: 1, T3: 2, T4: 3 })
-    // T3 переписан в файле (номер 2), но id тот же — лайки и плейлисты не переезжают
-    const ch = (await s.app.inject('/api/changes?since=0')).json() as Changes
-    const t3 = ch.tracks.find((t) => t.id === ids[2])!
-    assert.equal(t3.status, 'available')
-    assert.equal(t3.trackNo, 2)
-  })
-
-  test('перенумеровать подряд: дыра закрывается, одинаковые номера расходятся, никто не прыгает в середину', async () => {
-    for (const [title, no] of [['A', 1], ['B', 2], ['D', 4], ['E1', 5], ['E2', 5], ['F', 6]] as const) {
-      await upload(s, `${title}.wav`, makeWav(70 + title.charCodeAt(0) + title.length, { title, trackNo: no }))
-    }
-    const res = await s.app.inject({ method: 'POST', url: '/api/tracks/renumber' })
-    assert.equal(res.statusCode, 202)
-    assert.equal(res.json().changes, 2) // только D и E1: A, B, E2 и F по счёту и так на своих местах
-    await waitFor({ A: 1, B: 2, D: 3, E1: 4, E2: 5, F: 6 })
+    await waitFor({ T1: 1, T3: 3, T4: 4 })
   })
 
   test('правка трека пишет в файл и год', async () => {
@@ -624,4 +563,37 @@ describe('STATIC_DIR', () => {
     assert.equal((await s.app.inject('/api/nope')).json().error, 'not_found')
     assert.equal((await s.app.inject('/api/health')).json().ok, true)
   })
+})
+
+test('ручной список Яндекса переживает синхронизацию без внешнего источника', async () => {
+  const s = await startServer()
+  try {
+    const url = '/api/integrations/yandex'
+    const payload = {list:'Local',tracks:[{artist:'A',title:'One'},{artist:'A',title:'Two'}]}
+    const imported = await s.app.inject({method:'POST',url:url+'/import',payload})
+    assert.equal(imported.json().canSync, false)
+    const before = (await s.app.inject(url+'/compare')).json()
+    assert.equal(before.total, 2)
+    await s.app.inject({method:'POST',url:url+'/sync'})
+    assert.deepEqual((await s.app.inject(url+'/compare')).json(),before)
+  } finally { await s.close() }
+})
+
+test('обложка одноимённого альбома меняет только выбранные файлы', async () => {
+  const s = await startServer()
+  try {
+    const album = 'Greatest Hits'
+    const a = await upload(s, 'one.wav', makeWav(71, { title: 'One', artist: 'A', album }))
+    const original = makeWav(72, { title: 'Two', artist: 'B', album })
+    const b = await upload(s, 'two.wav', original)
+    const path = s.lib.trackFile(s.ownerId!, b.track.id)!.path
+    const put = await s.app.inject({ method: 'PUT', url: '/api/covers/album/' + encodeURIComponent(album),
+      payload: PNG, headers: { 'content-type': 'image/png' } })
+    assert.equal(put.statusCode, 204)
+    const embed = (ids?: string[]) => s.app.inject({ method: 'POST', url: '/api/albums/embed-cover', payload: { album, ids } })
+    assert.equal((await embed()).statusCode, 400)
+    assert.equal((await embed([a.track.id, 'aaaaaaaaaaaaaaaa'])).statusCode, 400)
+    assert.deepEqual((await embed([a.track.id])).json(), { done: 1, failed: 0 })
+    assert.deepEqual(await readFile(path), original)
+  } finally { await s.close() }
 })

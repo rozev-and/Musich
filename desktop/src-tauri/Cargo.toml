@@ -1,6 +1,6 @@
 [package]
 name = "musich-desktop"
-version = "0.2.2"
+version = "0.2.3"
 description = "MUSICH для ПК"
 authors = ["rozev"]
 license-file = "../../LICENSE"
@@ -18,7 +18,8 @@ serde_json = "1"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 futures-util = "0.3"
-tokio = { version = "1", features = ["fs", "io-util"] }
+tokio = { version = "1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }
+httparse = "1"
 mdns-sd = "0.13"
 url = "2"
 fs2 = "0.4"

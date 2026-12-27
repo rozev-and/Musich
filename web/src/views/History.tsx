@@ -6,8 +6,7 @@ import { cx } from '../components/ui'
 import { useStore } from '../store'
 import type { Track } from '../types'
 import { PageTitle } from './Library'
-import { Recap } from '../components/Recap'
-import { ScrobbleRows } from './Settings'
+import { ChartNoAxesColumn, ChevronRight, Trophy } from 'lucide-react'
 
 const DAY = 86_400_000
 // сетка: клетка не мельче ~22 px; недель столько, сколько влезает в ширину блока, но не больше года
@@ -30,6 +29,8 @@ export function History() {
   const plays = useStore((s) => s.plays)
   const tracks = useStore((s) => s.tracks)
   const loadPlays = useStore((s) => s.loadPlays)
+  const setView = useStore((s) => s.setView)
+  const standalone = useStore((s) => s.standalone)
   const refs = useRef(new Map<string, HTMLElement>())
   const gridRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
@@ -40,6 +41,7 @@ export function History() {
   useLayoutEffect(() => {
     const el = gridRef.current
     if (!el) return
+    setWidth(el.clientWidth)
     const ro = new ResizeObserver(([e]) => setWidth(e.contentRect.width))
     ro.observe(el)
     return () => ro.disconnect()
@@ -105,9 +107,25 @@ export function History() {
     <div>
       <PageTitle sub={`${tn('n.plays', total)} · ${tx('common.minutes', { n: minutes })}`}>{tx('nav.history')}</PageTitle>
 
-      {plays && <Recap plays={plays} tracks={tracks} />}
-      {/* отправка прослушиваний на ListenBrainz / Last.fm — прямо здесь (то же есть в «Настройки → История») */}
-      <ScrobbleRows inPage />
+      {/* топ треков / артистов / альбомов — на отдельной странице */}
+      <button onClick={() => setView('top')} className="widget mb-6 flex w-full items-center gap-3 p-5 text-start transition-colors hover:bg-card-2">
+        <Trophy size={18} strokeWidth={1.6} className="shrink-0 text-muted" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-[15px]">{tx('top.title')}</span>
+          <span className="block truncate text-xs text-muted">{tx('top.hint')}</span>
+        </span>
+        <ChevronRight size={16} className="shrink-0 text-muted rtl:rotate-180" />
+      </button>
+      {!standalone && (
+        <button onClick={() => setView('siteStats')} className="widget mb-6 flex w-full items-center gap-3 p-5 text-start transition-colors hover:bg-card-2">
+          <ChartNoAxesColumn size={18} strokeWidth={1.6} className="shrink-0 text-muted" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px]">{tx('scr.section')}</span>
+            <span className="block truncate text-xs text-muted">ListenBrainz · Last.fm</span>
+          </span>
+          <ChevronRight size={16} className="shrink-0 text-muted rtl:rotate-180" />
+        </button>
+      )}
 
       <section className="widget mb-6 p-5">
         <div className="mb-4 flex items-center justify-between gap-3">
@@ -126,7 +144,7 @@ export function History() {
           ref={gridRef}
           dir="ltr"
           className="grid grid-flow-col gap-1 font-mono text-[10px] leading-none text-muted"
-          style={{ gridTemplateColumns: `auto repeat(${weeks}, minmax(0, 1fr))`, gridTemplateRows: 'auto repeat(7, auto)' }}
+          style={{ visibility: width ? undefined : 'hidden', gridTemplateColumns: `auto repeat(${weeks}, minmax(0, 1fr))`, gridTemplateRows: 'auto repeat(7, auto)' }}
         >
           <span />
           {Array.from({ length: 7 }, (_, i) => (

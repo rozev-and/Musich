@@ -1,4 +1,6 @@
-import { ArrowLeft, CalendarPlus, Search, FileInput, HardDriveDownload, Heart, History as HistoryIcon, ListMusic, Plus, Settings2, Sparkles, Trash, X } from 'lucide-react'
+import { matcher, textMatcher } from '../lib/search'
+import { libraryNumbers } from '../lib/orderDisplay'
+import { ArrowLeft, CalendarPlus, Search, FileInput, Heart, History as HistoryIcon, ListMusic, Plus, Settings2, Sparkles, Trash, X } from 'lucide-react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { getLang, t as tx, tn } from '../i18n'
 import { isOnDevice } from '../lib/format'
@@ -12,10 +14,13 @@ import { ScopeSettings } from '../components/ScopeSettings'
 import { SharePlaylistButton, SharedWithMe } from '../components/SharedPlaylists'
 import { HeaderBack } from './Library'
 import { gridClass, type ViewState } from '../components/CollectionControls'
-import { ListPlayButton } from '../components/ListPlayButton'
+import { ListRandomButton } from '../components/ListRandomButton'
+import { Modal } from '../components/Dialogs'
 
 /** Импорт .m3u: ищем записи в библиотеке и открываем «Новый плейлист» с найденным и именем файла */
-function ImportTile() {
+export function PlaylistCreateButton() {
+  const [open, setOpen] = useState(false)
+  const openPlaylistEditor = useStore((s) => s.openPlaylistEditor)
   const input = useRef<HTMLInputElement>(null)
   const pick = async (file: File) => {
     const { matchM3u } = await import('../lib/m3u')
@@ -26,24 +31,26 @@ function ImportTile() {
     s.openPlaylistEditor({ mode: 'create', addIds: ids, name: file.name.replace(/\.m3u8?$/i, '') })
   }
   return (
-    <button
-      onClick={() => input.current?.click()}
-      title={tx('imp.m3uHint')}
-      className="flex items-center gap-1.5 rounded-full border border-ink/20 px-4 py-2 text-sm text-ink transition-colors hover:border-ink/50"
-    >
-      <FileInput size={15} /> {tx('imp.m3u')}
-      <input
-        ref={input}
-        type="file"
-        accept=".m3u,.m3u8,audio/x-mpegurl,audio/mpegurl"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0]
-          if (f) void pick(f)
-          e.target.value = ''
-        }}
-      />
-    </button>
+    <>
+      <IconBtn title={tx('nav.newPlaylist')} onClick={() => setOpen(true)} className="h-11 w-11 shrink-0 bg-sel text-on-sel">
+        <Plus size={21} />
+      </IconBtn>
+      <input ref={input} type="file" accept=".m3u,.m3u8,audio/x-mpegurl,audio/mpegurl" hidden onChange={(e) => {
+        const f = e.target.files?.[0]
+        if (f) void pick(f)
+        e.target.value = ''
+      }} />
+      {open && <Modal onClose={() => setOpen(false)} header={<div className="text-lg font-medium">{tx('nav.newPlaylist')}</div>}>
+        <div className="flex flex-col gap-1">
+          <button onClick={() => { setOpen(false); openPlaylistEditor({ mode: 'create', addIds: [] }) }} className="flex min-h-12 items-center gap-3 rounded-2xl px-3 text-start hover:bg-card-3">
+            <Plus size={19} /> {tx('nav.newPlaylist')}
+          </button>
+          <button onClick={() => { setOpen(false); input.current?.click() }} className="flex min-h-12 items-center gap-3 rounded-2xl px-3 text-start hover:bg-card-3">
+            <FileInput size={19} /> {tx('imp.m3u')}
+          </button>
+        </div>
+      </Modal>}
+    </>
   )
 }
 
@@ -68,7 +75,7 @@ export function PlaylistCover({ p, className, rounded = 'rounded-2xl' }: { p: Pl
 function HeartCover({ className, rounded }: { className?: string; rounded?: string }) {
   return (
     <div className={cx('grid shrink-0 place-items-center bg-card-2', rounded, className)}>
-      <Heart className="h-[46%] w-[46%] text-red" fill="currentColor" strokeWidth={1.5} />
+      <Heart className="h-[58%] w-[58%] text-red" fill="currentColor" strokeWidth={1.5} />
     </div>
   )
 }
@@ -162,38 +169,19 @@ export function MinePlaylists({
   desc?: boolean
   size?: ViewState['size']
 }) {
-  const { tracks, playlists, likedOffline, openPlaylistEditor, plays } = usePick('tracks', 'playlists', 'likedOffline', 'openPlaylistEditor', 'plays')
+  const { tracks, playlists, likedOffline, plays } = usePick('tracks', 'playlists', 'likedOffline', 'plays')
   const [liked, ...all] = withLiked(tracks, playlists, likedOffline, plays)
   const q = query.trim().toLowerCase()
   const cmp = (a: Playlist, b: Playlist) =>
     sort === 'title' ? a.name.localeCompare(b.name) : sort === 'tracks' ? a.trackIds.length - b.trackIds.length : sort === 'updated' ? a.updatedAt.localeCompare(b.updatedAt) : 0
-  const hit = (p: Playlist) => !q || p.name.toLowerCase().includes(q)
-  // сверху — системные: «Избранное» и умные (собираются сами); ниже — свои
-  const system = [liked, ...all.filter((p) => p.smart)].filter(hit)
-  const own = all.filter((p) => !p.smart && hit(p))
+  const matches = textMatcher(q)
+  const hit = (p: Playlist) => matches(p.name)
+  const own = [liked, ...all.filter((p) => !p.smart)].filter(hit)
   if (sort !== 'manual') own.sort((a, b) => (desc ? -cmp(a, b) : cmp(a, b)))
   const grid = cx('grid', size === 1 ? 'gap-2' : 'gap-3', gridClass(size))
 
   return (
     <>
-      {system.length > 0 && (
-        <div className={grid}>
-          {system.map((p) => (
-            <PlaylistCard key={p.id} p={p} />
-          ))}
-        </div>
-      )}
-      {/* свои плейлисты: заголовок, справа — «Новый плейлист» и «Импорт .m3u» */}
-      <div className="mt-8 mb-3 flex flex-wrap items-center gap-2">
-        <span className="label flex-1 text-ink-muted">{tx('pl.mineHint')}</span>
-        <button
-          onClick={() => openPlaylistEditor({ mode: 'create', addIds: [] })}
-          className="flex items-center gap-1.5 rounded-full bg-sel-page px-4 py-2 text-sm text-on-sel-page transition-transform active:scale-95"
-        >
-          <Plus size={15} /> {tx('nav.newPlaylist')}
-        </button>
-        <ImportTile />
-      </div>
       {own.length > 0 ? (
         <div className={grid}>
           {own.map((p) => (
@@ -225,11 +213,7 @@ function PlaylistCard({ p }: { p: Playlist }) {
       {side && <span className={cx('absolute inset-y-4 w-1 rounded-full bg-red', side === 'before' ? '-start-2' : '-end-2')} />}
       <div className="relative">
         <PlaylistCover p={p} className="aspect-square w-full transition-transform group-hover:scale-[.98]" rounded="rounded-[calc(20px*var(--rk,1))]" />
-        {!isHost && p.keepOffline && (
-          <span title={tx('pl.keptOffline')} className="absolute top-2 end-2 grid h-7 w-7 place-items-center rounded-full bg-sel text-on-sel">
-            <HardDriveDownload size={14} />
-          </span>
-        )}
+
       </div>
       <div className="px-1 pt-3 pb-1">
         <div className="truncate text-[15px]">{p.name}</div>
@@ -274,7 +258,7 @@ export function PlaylistPage() {
   const list = p.trackIds.map((id) => s.tracks.find((t) => t.id === id)).filter((t) => !!t)
   // поиск по названию, исполнителю и альбому; ничего не нашлось — пусто, весь плейлист возвращает крестик в поле
   const q = query.trim().toLowerCase()
-  const shown = q ? list.filter((t) => [t.title, t.artist, t.album].some((x) => x?.toLowerCase().includes(q))) : list
+  const shown = q ? list.filter(matcher(q, /^(?:#|№|no:|\d+$)/.test(q) ? libraryNumbers(s.tracks) : undefined)) : list
   const shownIds = shown.map((t) => t.id)
   const total = list.reduce((a, t) => a + t.duration, 0)
   const back = () => {
@@ -326,11 +310,11 @@ export function PlaylistPage() {
 
       </div>
 
-      {/* как в «Треках»: слева «Играть» (то, что на экране, в том же порядке), справа поиск по плейлисту; липнут к верху */}
+      {/* Поиск по плейлисту и случайный запуск до появления мини-плеера. */}
       {list.length > 0 && (
         <div className="sticky top-0 z-20 mb-2 flex items-center gap-2">
-          <ListPlayButton ids={shownIds} onPlay={() => shownIds[0] && s.play(shownIds[0], shownIds, p.name)} />
-          <div className="widget flex min-w-0 flex-1 items-center rounded-[calc(28px*var(--rk,1))] p-2">
+          <ListRandomButton ids={shownIds} source={p.name} />
+          <div className="widget search-panel flex min-w-0 flex-1 items-center rounded-[calc(28px*var(--rk,1))] p-2">
             <label className="flex h-11 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-full border border-ink/20 px-4">
               <Search size={16} strokeWidth={1.8} className="shrink-0 text-muted" />
               <input
@@ -352,7 +336,7 @@ export function PlaylistPage() {
       <SelectionBar />
 
       {/* строки треков — прямо на странице, как в альбоме и у артиста; на телефоне — до краёв экрана */}
-      <div className="-mx-4 sm:mx-0">
+      <div className="-mx-2 sm:mx-0">
         {list.length === 0 ? (
           <div className="flex flex-col items-center gap-3 py-16 text-center">
             <ListMusic size={28} strokeWidth={1.4} className="text-muted" />

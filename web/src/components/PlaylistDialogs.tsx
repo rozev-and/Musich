@@ -30,21 +30,22 @@ export function PlaylistPicker() {
   const what = ids.length === 1 && first ? `«${first.title}»` : tn('n.tracks', ids.length)
 
   return (
-    <Modal onClose={close}>
-      <Header title={t('pl.picker')} onClose={close} />
-      <div className="mb-4 truncate text-lg">{what}</div>
-
-      <button
-        onClick={() => openPlaylistEditor({ mode: 'create', addIds: ids })}
-        className="mb-2 flex w-full items-center gap-3 rounded-2xl border border-dashed border-line p-2 text-start hover:border-fg/40"
-      >
-        <span className="grid h-11 w-11 place-items-center rounded-xl bg-card-3">
-          <Plus size={18} />
-        </span>
-        <span className="text-[15px]">{t('nav.newPlaylist')}</span>
-      </button>
-
-      <div className="-mx-2 flex max-h-80 flex-col overflow-y-auto">
+    <Modal onClose={close} header={
+      <>
+        <Header title={t('pl.picker')} onClose={close} />
+        <div className="mb-4 truncate text-lg">{what}</div>
+        <button
+          onClick={() => openPlaylistEditor({ mode: 'create', addIds: ids })}
+          className="mb-2 flex w-full items-center gap-3 rounded-2xl border border-dashed border-line p-2 text-start hover:border-fg/40"
+        >
+          <span className="grid h-11 w-11 place-items-center rounded-xl bg-card-3">
+            <Plus size={18} />
+          </span>
+          <span className="text-[15px]">{t('nav.newPlaylist')}</span>
+        </button>
+      </>
+    }>
+      <div className="flex flex-col">
         {playlists.map((p) => {
           const already = ids.every((id) => p.trackIds.includes(id))
           return (

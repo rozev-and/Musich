@@ -251,7 +251,9 @@ async function pullChanges(ctx: Context, state: State, result: PassResult, check
     const changes = await ctx.api.changes(since)
     const tracks = [...(changes.tracks ?? [])].sort((a, b) => a.seq - b.seq)
     for (const t of tracks) {
-      if (t.status === 'deleted') await applyTombstone(ctx, state, t.id, result)
+      // Сервер потерял доступ к папке. Оставляем локальную копию и её отпечаток.
+      if (t.status === 'deleted' && t.unlinked) delete state.remote[t.id]
+      else if (t.status === 'deleted') await applyTombstone(ctx, state, t.id, result)
       else rememberRemote(state, t)
     }
     const empty = !tracks.length && !changes.playlists?.length && !changes.covers?.length

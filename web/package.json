@@ -1,6 +1,6 @@
 {
   "name": "musich-web",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "type": "module",
@@ -40,6 +40,7 @@
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/press-start-2p": "^5.3.0",
     "@tauri-apps/api": "^2.13.0",
+    "jsqr": "^1.4.0",
     "lucide-react": "^1.64.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -2,6 +2,7 @@ import { ArrowRightLeft, Globe, Laptop, Monitor, Server as ServerIcon, Smartphon
 import { useEffect, useState } from 'react'
 import { fmtAgo, fmtSize, t, tn } from '../i18n'
 import { api, type DeviceInfo, type Ecosystem as EcoData, type ServerDevice } from '../lib/api'
+import { isBrowserDevice } from '../lib/meshOverview'
 import { useStore } from '../store'
 import { Modal } from './Dialogs'
 import { cx, IconBtn } from './ui'
@@ -41,7 +42,6 @@ function merge(devs: Dev[]): { d: Dev; ids: string[] }[] {
  */
 export function Ecosystem() {
   const [eco, setEco] = useState<EcoData | null>(null)
-  const forgetDevice = useStore((s) => s.forgetDevice)
   // переезд — это бэкап со всеми паролями: начать его может только сам владелец
   const owner = useStore((s) => s.me?.role === 'owner')
   const [moving, setMoving] = useState(false)
@@ -57,7 +57,7 @@ export function Ecosystem() {
   }, [])
   if (!eco) return null
 
-  const groups = eco.users.map((u) => ({ u, rows: merge(u.devices) }))
+  const groups = eco.users.map((u) => ({ u, rows: merge(u.devices.filter((d) => !isBrowserDevice(d))) }))
   const rows = groups.flatMap((g) => g.rows)
   const online = rows.filter(({ d }) => Date.now() - seenAt(d) < ONLINE_MS).length
   const serverTracks = eco.users.reduce((a, u) => a + u.tracks, 0)
@@ -79,8 +79,8 @@ export function Ecosystem() {
         list.length === 0 ? null : (
           <div key={u.id}>
             {many && <div className="mt-4 mb-1 px-1 text-xs text-muted">{u.me ? t('eco.you') : u.name || u.login}</div>}
-            {list.map(({ d, ids }) => (
-              <DeviceRow key={d.id} d={d} serverVersion={eco.server.version} onForget={u.me ? () => ids.forEach((id) => void forgetDevice(id)) : undefined} />
+            {list.map(({ d }) => (
+              <DeviceRow key={d.id} d={d} serverVersion={eco.server.version} />
             ))}
           </div>
         ),

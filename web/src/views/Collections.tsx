@@ -1,4 +1,5 @@
-import { Cable, CalendarDays, CalendarPlus, CaseSensitive, Check, ChevronDown, Disc3, GripVertical, ListMusic, MicVocal } from 'lucide-react'
+import { textMatcher } from '../lib/search'
+import { Cable, CalendarDays, CalendarPlus, CaseSensitive, Check, ChevronDown, Disc3, GripVertical, ListMusic, UserRound } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   gridClass,
@@ -18,13 +19,12 @@ import { getLang, t as tx, tn } from '../i18n'
 import { isOnDevice } from '../lib/format'
 import { usePick, useStore } from '../store'
 import type { Track } from '../types'
-import { Cover, cx, DotBar } from '../components/ui'
+import { Cover, cx } from '../components/ui'
 import { isHost } from '../mode'
 import { PageTitle, SearchButton, STICKY_BAR } from './Library'
-import { MinePlaylists } from './Playlists'
-import { Logo as ServiceLogo } from '../components/Integrations'
-import { useRemoteLists } from '../components/Nav'
-import { DotText } from '../components/DotText'
+import { MinePlaylists, PlaylistCreateButton } from './Playlists'
+import { Integrations } from '../components/Integrations'
+import { HeadingText } from '../components/HeadingText'
 import { createPortal } from 'react-dom'
 
 /** Карточка альбома или артиста — одна на все три вида */
@@ -202,7 +202,7 @@ function Controls<K extends string>(p: {
 type AlbumSort = 'title' | 'artist' | 'tracks' | 'year' | 'added'
 const ALBUM_SORTS: SortOption<AlbumSort>[] = [
   { id: 'title', label: 'sort.title', icon: CaseSensitive, desc: false },
-  { id: 'artist', label: 'sort.artist', icon: MicVocal, desc: false },
+  { id: 'artist', label: 'sort.artist', icon: UserRound, desc: false },
   { id: 'tracks', label: 'sort.tracks', icon: ListMusic, desc: true },
   { id: 'year', label: 'sort.year', icon: CalendarDays, desc: true },
   { id: 'added', label: 'sort.added', icon: CalendarPlus, desc: true },
@@ -228,7 +228,7 @@ export function Albums() {
       <PageTitle count={albumsTab === 'albums' ? albumCount.toLocaleString(getLang()) : albumsTab === 'mine' ? mineCount.toLocaleString(getLang()) : undefined}>
         <TitleSwitch tabs={tabs} value={albumsTab} onChange={setAlbumsTab} />
       </PageTitle>
-      {albumsTab === 'albums' ? <TagAlbums /> : albumsTab === 'mine' ? <MineWithControls /> : <RemoteWithControls />}
+      {albumsTab === 'albums' ? <TagAlbums /> : albumsTab === 'mine' ? <MineWithControls /> : <Integrations />}
     </div>
   )
 }
@@ -261,7 +261,7 @@ function TitleSwitch<T extends string>({ tabs, value, onChange }: { tabs: { id: 
         aria-expanded={!!at}
         className="flex max-w-full items-center gap-2 text-start"
       >
-        <DotText text={cur.label} size={big ? 44 : 32} trimTop />
+        <HeadingText text={cur.label} size={big ? 44 : 32} />
         <ChevronDown size={big ? 26 : 20} strokeWidth={2} className={cx('shrink-0 text-ink-muted transition-transform', at && 'rotate-180')} />
       </button>
       {at &&
@@ -299,61 +299,17 @@ function TitleSwitch<T extends string>({ tabs, value, onChange }: { tabs: { id: 
   )
 }
 
-/**
- * «Интеграции»: плейлисты подключённых сервисов (Яндекс Музыка, Spotify, YouTube Music, VK) — сколько их треков уже
- * есть в библиотеке. Подключают сервисы на сервере, здесь только списки
- */
-function RemoteWithControls() {
-  const lists = useRemoteLists()
-  const openRemoteList = useStore((s) => s.openRemoteList)
-  return (
-    <>
-      {lists.length === 0 ? (
-        <p className="px-6 py-10 text-center text-sm text-ink-muted">{tx('col.noRemote')}</p>
-      ) : (
-        <div className={cx('grid gap-3', gridClass(2))}>
-          {lists.map((l) => (
-            <button
-              key={`${l.service}:${l.list}`}
-              onClick={() => openRemoteList(l.service, l.list)}
-              className="widget group p-3 text-start active:scale-[.98]"
-            >
-              {/* логотип на весь квадрат: круг значка растянут на диагональ (×√2), углы срезает скругление */}
-              <span className="relative block aspect-square w-full overflow-hidden rounded-[calc(20px*var(--rk,1))] transition-transform group-hover:scale-[.98]">
-                <span className="absolute -inset-[21%] [&>svg]:h-full [&>svg]:w-full">
-                  <ServiceLogo s={l.s} />
-                </span>
-              </span>
-              <span className="block px-1 pt-3 pb-1">
-                <span className="block truncate text-[15px]">{l.name}</span>
-                <span className="block truncate text-xs text-muted">{tx(l.s.name)}</span>
-                <span className="mt-3 flex items-center gap-2">
-                  <DotBar className="flex-1" dots={Math.min(10, Math.max(1, l.total))} size={4} value={l.total ? l.have / l.total : 0} />
-                  <span className="font-mono text-[10px] text-muted">
-                    {l.have}/{l.total}
-                  </span>
-                </span>
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-    </>
-  )
-}
-
 type MineSort = 'manual' | 'title' | 'tracks' | 'updated'
 const MINE_SORTS: SortOption<MineSort>[] = [
   { id: 'manual', label: 'sort.manual', icon: GripVertical, desc: false },
   { id: 'title', label: 'sort.title', icon: CaseSensitive, desc: false },
-  { id: 'tracks', label: 'sort.tracks', icon: ListMusic, desc: true },
-  { id: 'updated', label: 'sort.updated', icon: CalendarPlus, desc: true },
 ]
 
 /** «Мои» плейлисты: поиск по названию, порядок (свой — с перетаскиванием, по названию, по числу треков, по изменению) и размер сетки */
 function MineWithControls() {
   const [query, setQuery] = useState('')
   const [sort, setSort] = useSaved<SortState<MineSort>>('tunich-mine-sort', { key: 'manual', desc: false })
+  const effectiveSort = MINE_SORTS.some((option) => option.id === sort.key) ? sort : { key: 'manual' as const, desc: false }
   const [view, setView] = useSaved<ViewState>('tunich-mine-view', { mode: 'grid', size: 2, cols: 3, shape: 'square' })
   return (
     <>
@@ -361,14 +317,15 @@ function MineWithControls() {
         query={query}
         setQuery={setQuery}
         placeholder={tx('col.searchPlaylists')}
+        tabs={<PlaylistCreateButton />}
         sorts={MINE_SORTS}
-        sort={sort}
+        sort={effectiveSort}
         setSort={setSort}
         view={view}
         setView={setView}
         gridOnly
       />
-      <MinePlaylists query={query} sort={sort.key} desc={sort.desc} size={view.size} />
+      <MinePlaylists query={query} sort={effectiveSort.key} desc={effectiveSort.desc} size={view.size} />
     </>
   )
 }
@@ -402,6 +359,7 @@ function TagAlbums() {
   })
 
   const q = query.trim().toLowerCase()
+  const matches = textMatcher(q)
   const cmp = textCmp()
   const by: Record<AlbumSort, (a: (typeof albums)[number], b: (typeof albums)[number]) => number> = {
     title: (a, b) => cmp(a.name, b.name),
@@ -411,7 +369,7 @@ function TagAlbums() {
     added: (a, b) => a.added.localeCompare(b.added),
   }
   return albums
-    .filter((a) => !q || `${a.name} ${a.artist}`.toLowerCase().includes(q))
+    .filter((a) => matches([a.name, a.artist].join(' ')))
     .sort((a, b) => (sort.desc ? -1 : 1) * by[sort.key](a, b))
     .map((a) => ({
       key: a.name,
@@ -468,6 +426,7 @@ export function Artists() {
   }))
 
   const q = query.trim().toLowerCase()
+  const matches = textMatcher(q)
   const cmp = textCmp()
   const by: Record<ArtistSort, (a: (typeof artists)[number], b: (typeof artists)[number]) => number> = {
     title: (a, b) => cmp(a.name, b.name),
@@ -476,7 +435,7 @@ export function Artists() {
     added: (a, b) => a.added.localeCompare(b.added),
   }
   return artists
-    .filter((a) => !q || a.name.toLowerCase().includes(q))
+    .filter((a) => matches(a.name))
     .sort((a, b) => (sort.desc ? -1 : 1) * by[sort.key](a, b))
     .map((a) => ({
       key: a.name,

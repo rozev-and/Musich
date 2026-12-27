@@ -2,30 +2,187 @@ import { CloudOff, HardDrive, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { trackCover } from '../lib/covers'
-import { fmtSize, t } from '../i18n'
+import { fmtSize, t, tn } from '../i18n'
+import { loadMesh } from '../lib/node/mesh'
 import { usePick, useStore } from '../store'
 import { Cover, cx, IconBtn } from './ui'
 import { isHost } from '../mode'
+import { closeTopModal, registerModal } from '../lib/modalStack'
 
 /**
  * Окно поверх страницы; wide — вдвое шире обычного (длинные тексты).
  * Рисуется прямо в body: внутри полупрозрачного блока (backdrop-filter) fixed отсчитывался бы от блока, а не от экрана
  */
-export function Modal({ children, onClose, wide }: { children: ReactNode; onClose: () => void; wide?: boolean }) {
+export function Modal({ children, onClose, wide, page, mobileSheet = true, header, footer, panelClassName, contentKey, onSwipe }: {
+  children: ReactNode
+  onClose: () => void
+  wide?: boolean
+  page?: boolean
+  mobileSheet?: boolean
+  header?: ReactNode
+  footer?: ReactNode
+  panelClassName?: string
+  contentKey?: string
+  onSwipe?: (direction: 'left' | 'right') => void
+}) {
+  const panel = useRef<HTMLDivElement>(null)
+  const overlay = useRef<HTMLDivElement>(null)
+  // Android may pan the viewport instead of resizing the page for the keyboard.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const viewport = window.visualViewport
+    const box = overlay.current
+    if (!viewport || !box) return
+    const fit = () => {
+      box.style.top = viewport.offsetTop + 'px'
+      box.style.left = viewport.offsetLeft + 'px'
+      box.style.width = viewport.width + 'px'
+      box.style.height = viewport.height + 'px'
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    return () => {
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
+    }
+  }, [])
+  const close = useRef(onClose)
+  close.current = onClose
+  const [compact, compactScreen] = useState(() => matchMedia('(width < 48rem)').matches)
+  useEffect(() => {
+    const query = matchMedia('(width < 48rem)')
+    const update = () => compactScreen(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+  const bottom = !page && compact && mobileSheet
+  const grab = useRef<{ id: number; y: number; at: number } | null>(null)
+  const [offset, setOffset] = useState<number | null>(null)
+  const touchStart = useRef<{ x: number; y: number; canClose: boolean; axis?: 'x' | 'y' } | null>(null)
+  const touchDistance = useRef(0)
+  const release = () => {
+    grab.current = null
+    setOffset(null)
+  }
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    const box = panel.current
+    if (box && !box.contains(previous)) box.focus({ preventScroll: true })
+    const unregister = registerModal(() => close.current())
+    const onKey = (e: KeyboardEvent) => {
+      const panels = document.querySelectorAll('.modal-panel')
+      if (!box || panels[panels.length - 1] !== box) return
+      if (e.key === 'Tab') {
+        const targets = Array.from(box.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]'))
+          .filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0)
+        const first = targets[0] ?? box
+        const last = targets.at(-1) ?? box
+        if (!box.contains(document.activeElement) || document.activeElement === box || document.activeElement === (e.shiftKey ? first : last)) {
+          e.preventDefault()
+          const target = e.shiftKey ? last : first
+          target.focus()
+        }
+      }
+      if (e.key === 'Escape' && !e.defaultPrevented && closeTopModal()) e.preventDefault()
+    }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+    return () => {
+      unregister()
+      if (previous?.isConnected && (document.activeElement === document.body || box?.contains(document.activeElement))) previous.focus({ preventScroll: true })
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/60 p-4 backdrop-blur-sm"
-      style={{ paddingTop: 'max(1rem, var(--safe-top))', paddingBottom: 'max(1rem, var(--safe-bottom))' }}
+      ref={overlay}
+      className={cx('modal-overlay fixed left-0 top-0 z-50 grid h-dvh w-full place-items-center overflow-hidden bg-black/60 p-4 backdrop-blur-sm', bottom && 'modal-mobile-sheet', page && 'modal-page')}
       onClick={onClose}
     >
-      <div className={`widget solid w-full p-6 ${wide ? 'max-w-3xl' : 'max-w-md'}`} onClick={(e) => e.stopPropagation()}>
-        {children}
+      <div
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        className={cx('modal-panel outline-none widget solid flex w-full flex-col', (!!header || !!footer) && 'modal-with-header', wide ? 'max-w-3xl' : 'max-w-md', bottom && offset === null && 'transition-[translate] duration-150', panelClassName)}
+        style={bottom && offset !== null ? { translate: `0 ${offset}px` } : undefined}
+        onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => {
+          touchStart.current = null
+          touchDistance.current = 0
+          if ((!bottom && !onSwipe) || e.touches.length !== 1) { setOffset(null); return }
+          const target = e.target as HTMLElement
+          if (target.closest('[data-own-swipe], input, textarea, select, [role=slider], .touch-none')) return
+          const scroll = target.closest('.modal-content') as HTMLElement | null
+          const canClose = bottom && (!scroll || scroll.scrollTop <= 0)
+          if (canClose || onSwipe) {
+            touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, canClose }
+          }
+          touchDistance.current = 0
+        }}
+        onTouchMove={(e) => {
+          const start = touchStart.current
+          if (!start) return
+          if (e.touches.length !== 1) {
+            touchStart.current = null
+            touchDistance.current = 0
+            return release()
+          }
+          const dx = e.touches[0].clientX - start.x
+          const dy = e.touches[0].clientY - start.y
+          if (onSwipe && !start.axis) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
+            start.axis = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'x' : 'y'
+          }
+          if (start.axis === 'x' || !start.canClose) return
+          const distance = Math.max(0, dy)
+          touchDistance.current = distance
+          if (distance > 8) setOffset(distance)
+        }}
+        onTouchCancel={() => { touchStart.current = null; touchDistance.current = 0; release() }}
+        onTouchEnd={(e) => {
+          const start = touchStart.current
+          if (onSwipe && start && start.axis !== 'y' && e.changedTouches.length) {
+            const dx = e.changedTouches[0].clientX - start.x
+            const dy = e.changedTouches[0].clientY - start.y
+            if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.25) onSwipe(dx < 0 ? 'left' : 'right')
+          } else if (touchDistance.current >= 90) close.current()
+          touchStart.current = null
+          touchDistance.current = 0
+          setOffset(null)
+        }}
+      >
+        {bottom && (
+          <div
+            aria-hidden="true"
+            className="-mb-3 hidden shrink-0 cursor-grab touch-none select-none justify-center pt-3 pb-3 active:cursor-grabbing max-md:flex"
+            onPointerDown={(e) => {
+              if (!e.isPrimary || e.button !== 0) return
+              grab.current = { id: e.pointerId, y: e.clientY, at: e.timeStamp }
+              e.currentTarget.setPointerCapture(e.pointerId)
+              setOffset(0)
+            }}
+            onPointerMove={(e) => {
+              const start = grab.current
+              if (start?.id === e.pointerId) setOffset(Math.max(0, e.clientY - start.y))
+            }}
+            onPointerUp={(e) => {
+              const start = grab.current
+              if (start?.id !== e.pointerId) return
+              const distance = e.clientY - start.y
+              const quickSwipe = distance >= 24 && distance / Math.max(1, e.timeStamp - start.at) > 0.5
+              release()
+              if (distance >= 64 || quickSwipe) close.current()
+            }}
+            onPointerCancel={release}
+            onLostPointerCapture={release}
+          >
+            <span className="h-1 w-10 rounded-full bg-card-3" />
+          </div>
+        )}
+        {header && <div className="modal-header shrink-0 px-6 pt-6">{header}</div>}
+        <div key={contentKey} className="modal-content min-h-0 p-6">{children}</div>
+        {footer && <div className="modal-footer shrink-0 border-t border-line px-6 py-3">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -71,6 +228,7 @@ function Choice({
 
 /** Главный сценарий удаления: только с устройства или из хранилища */
 export function DeleteDialog() {
+  const days = useStore((s) => isHost ? s.prefs.trashDays : loadMesh()?.trashDays ?? s.prefs.trashDays)
   const id = useStore((s) => s.deleteId)
   const track = useStore((s) => s.tracks.find((t) => t.id === s.deleteId))
   const { askDelete, deleteFromDevice, deleteEverywhere, covers } = usePick('askDelete', 'deleteFromDevice', 'deleteEverywhere', 'covers')
@@ -81,7 +239,11 @@ export function DeleteDialog() {
   const notUploaded = !isHost && track.status === 'uploading'
 
   return (
-    <Modal onClose={() => askDelete(null)}>
+    <Modal onClose={() => askDelete(null)} footer={
+      <button onClick={() => askDelete(null)} className="w-full rounded-full py-3 text-sm text-muted hover:text-fg">
+        {t('common.cancel')}
+      </button>
+    }>
       <div className="mb-5 flex items-start justify-between">
         <span className="label text-muted">{t('del.title')}</span>
         <IconBtn title={t('common.close')} onClick={() => askDelete(null)} className="-mt-2 -me-2">
@@ -115,15 +277,12 @@ export function DeleteDialog() {
           hint={
             notUploaded
               ? t('del.notUploadedHint')
-              : t('del.fromStorageHint')
+              : t('del.fromStorageHint', { days: tn('n.days', days) })
           }
           onClick={() => deleteEverywhere(track.id)}
         />
       </div>
 
-      <button onClick={() => askDelete(null)} className="mt-4 w-full rounded-full py-3 text-sm text-muted hover:text-fg">
-        {t('common.cancel')}
-      </button>
     </Modal>
   )
 }

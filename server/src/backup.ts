@@ -1,3 +1,4 @@
+import type { PassThrough } from 'node:stream'
 import { createReadStream, existsSync } from 'node:fs'
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
@@ -88,20 +89,33 @@ export interface ExportOptions {
  * Выгрузка музыки zip-архивом, без сжатия (музыка и так сжата). Идёт потоком — архив на десятки гигабайт
  * не ложится ни в память, ни на диск; размер известен заранее, браузер показывает прогресс
  */
-export async function exportZip(lib: Library, userId: string, o: ExportOptions): Promise<{ stream: NodeJS.ReadableStream; size: number }> {
+export async function exportZip(lib: Library, userId: string, o: ExportOptions, progress?: (checked: number, total: number, missing: number) => void, signal?: AbortSignal): Promise<{ stream: NodeJS.ReadableStream; size: number }> {
   const tracks = lib.listTracks(userId)
   const files = new Map<string, { path: string; size: number; mtime: Date }>()
+  let checked = 0
   for (const t of tracks) {
+    signal?.throwIfAborted()
+    progress?.(checked, tracks.length, checked - files.size)
+    checked++
     const f = lib.trackFile(userId, t.id)
     if (!f) continue
     const st = await stat(f.path).catch(() => null)
     if (st) files.set(t.id, { path: f.path, size: st.size, mtime: st.mtime })
   }
+  progress?.(checked, tracks.length, checked - files.size)
   const byId = new Map(tracks.filter((t) => files.has(t.id)).map((t) => [t.id, t]))
   const zip = new ZipFile()
+  const output = zip.outputStream as PassThrough
+  // A file can disappear between stat and the first reader attaching.
+  output.on('error', () => {})
+  zip.on('error', (err) => output.destroy(err))
   const add = (id: string, name: string) => {
     const f = files.get(id)!
-    zip.addReadStreamLazy(name, { size: f.size, mtime: f.mtime, compress: false }, (cb) => cb(null, createReadStream(f.path)))
+    zip.addReadStreamLazy(name, { size: f.size, mtime: f.mtime, compress: false }, (cb) => {
+      const file = createReadStream(f.path, { signal })
+      file.once('error', (err) => output.destroy(err))
+      cb(null, file)
+    })
   }
   // в одной папке имена не повторяются: «Песня.mp3», «Песня (2).mp3»
   const namer = () => {

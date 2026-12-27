@@ -1,6 +1,8 @@
-import { ArrowLeft, MicVocal } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
+import { LyricsIcon } from './LyricsIcon'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { t as tx } from '../i18n'
+import { lookupScope, savedLyrics } from '../lib/lookupStorage'
 import { api } from '../lib/api'
 import { selectCurrent, useStore } from '../store'
 import { usePos } from '../lib/pos'
@@ -57,32 +59,37 @@ export function LyricsSheet() {
   const open = useStore((s) => s.lyricsOpen)
   const setOpen = useStore((s) => s.setLyricsOpen)
   const cur = useStore(selectCurrent)
+  const scope = useStore(lookupScope)
   if (!open || !cur) return null
-  return <Sheet key={cur.id} id={cur.id} title={cur.title} artist={cur.artist} onClose={() => setOpen(false)} />
+  return <Sheet key={scope + cur.id} scope={scope} id={cur.id} title={cur.title} artist={cur.artist} onClose={() => setOpen(false)} />
 }
 
-function Sheet({ id, title, artist, onClose }: { id: string; title: string; artist: string; onClose: () => void }) {
+function Sheet({ scope, id, title, artist, onClose }: { scope: string; id: string; title: string; artist: string; onClose: () => void }) {
+  const shared = useStore(s => s.tracks.find(track => track.id === id)?.lyrics)
   const cached = loadCache()
   const [text, setText] = useState<string | null | undefined>(id in cached ? cached[id] : undefined)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let alive = true
-    api<{ lyrics: string | null }>(`/tracks/${encodeURIComponent(id)}/lyrics`)
-      .then((r) => {
-        if (!alive) return
-        setText(r.lyrics)
-        saveCache(id, r.lyrics)
-      })
+    if (shared) { setText(shared); return }
+    savedLyrics(scope, id).catch(() => undefined).then(async chosen => {
+      if (!alive) return
+      if (chosen) return setText(chosen)
+      const r = await api<{ lyrics: string | null }>(`/tracks/${encodeURIComponent(id)}/lyrics`)
+      if (!alive) return
+      setText(r.lyrics)
+      saveCache(id, r.lyrics)
+    })
       .catch(() => alive && setFailed(true))
     return () => {
       alive = false
     }
-  }, [id])
+  }, [id, scope, shared])
   const lines = useMemo(() => (text ? parseLrc(text) : null), [text])
 
   return (
     <div className="page-layer rise fixed inset-0 z-[60] flex flex-col" style={{ paddingTop: 'var(--safe-top)', paddingBottom: 'var(--safe-bottom)' }}>
-      <div className="flex shrink-0 items-center gap-3 px-3 py-2">
+      <div className="flex shrink-0 items-center gap-3 px-2 py-2 md:px-3">
         <IconBtn title={tx('common.back')} onClick={onClose} className="h-11 w-11 bg-card-3">
           <ArrowLeft size={20} className="rtl:rotate-180" />
         </IconBtn>
@@ -109,7 +116,7 @@ function Sheet({ id, title, artist, onClose }: { id: string; title: string; arti
 function Empty({ text }: { text: string }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-muted">
-      <MicVocal size={28} strokeWidth={1.4} />
+      <LyricsIcon size={28} strokeWidth={1.4} />
       {text}
     </div>
   )

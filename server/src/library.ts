@@ -1,3 +1,4 @@
+import { retryLibraryMoves } from './libraryOrder.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, existsSync, readdirSync } from 'node:fs'
 import { copyFile, link, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
@@ -18,8 +19,12 @@ export interface Track {
   title: string
   artist: string
   album: string
+  genre?: string
+  genreEdited?: boolean
+  lyrics?: string
   year?: number
   trackNo?: number    // номер трека из тегов («№» в проводнике)
+  libraryOrder?: number // отдельный порядок в библиотеке MUSICH
   duration: number
   gain?: number       // ReplayGain трека из тегов, дБ
   albumGain?: number  // ReplayGain альбома, дБ
@@ -35,7 +40,10 @@ export interface Track {
   seq: number
   source?: string     // кто прислал: имя устройства или входа; нет — нашёлся в папке
   replacedBy?: string // у надгробия: новый id того же трека после переписывания тегов
+  unlinked?: boolean
+  trashedAt?: string
   hash: string        // нынешний отпечаток файла (меняется, когда файл прошивают; id — нет)
+  mediaHash: string   // версия звука и обложки: правка одних тегов её не меняет — скачанную копию можно не перекачивать
   autoGain?: number   // громкость, которую клиент измерил сам (дБ) — для «выравнивать автоматически»
   edited?: boolean    // название/исполнитель/альбом/год исправлены только в MUSICH, файл прежний
   fileChanged?: boolean // файл прошит: отпечаток уже не тот, с которым трек пришёл
@@ -152,8 +160,10 @@ interface TrackRow {
   title: string
   artist: string
   album: string
+  genre: string | null
   year: number | null
   track_no: number | null
+  library_order: number | null
   duration: number
   size: number
   format: string
@@ -173,6 +183,7 @@ interface TrackRow {
   ov: string | null // правки «только в MUSICH» поверх тегов (JSON)
   hash: string | null // нынешний отпечаток файла
   orig_hash: string | null // отпечаток файла, каким он пришёл
+  media_hash: string | null // версия звука и обложки (см. Track.mediaHash)
   orig_title: string | null // исходные теги — каким файл пришёл
   orig_artist: string | null
   orig_album: string | null
@@ -234,13 +245,17 @@ const PLAYLIST_SELECT = `
   FROM playlists p`
 
 function toTrack(r: TrackRow): Track {
+  const details = parseOv(r.ov)
   return {
     id: r.id,
     title: r.title,
     artist: r.artist,
     album: r.album,
+    ...(details.genre !== undefined ? { genre: details.genre, genreEdited: true } : r.genre ? { genre: r.genre } : {}),
+    ...(details.lyrics ? { lyrics: details.lyrics } : {}),
     ...(r.year != null ? { year: r.year } : {}),
     ...(r.track_no != null ? { trackNo: r.track_no } : {}),
+    ...(r.library_order != null ? { libraryOrder: r.library_order } : {}),
     duration: r.duration,
     ...(r.rg_track != null ? { gain: r.rg_track } : {}),
     ...(r.auto_gain != null ? { autoGain: r.auto_gain } : {}),
@@ -257,7 +272,9 @@ function toTrack(r: TrackRow): Track {
     seq: r.seq,
     ...(r.source ? { source: r.source } : {}),
     ...(r.status === 'deleted' && r.replaced_by ? { replacedBy: r.replaced_by } : {}),
+    ...(r.status === 'deleted' && r.unlinked ? { unlinked: true } : {}),
     hash: r.hash ?? r.id,
+    mediaHash: r.media_hash ?? r.hash ?? r.id,
     ...(r.ov ? { edited: true } : {}),
     // файл уже не тот, каким пришёл: его прошил MUSICH (теги, номер) или поправили на диске
     ...(r.status === 'available' && r.orig_hash && r.hash && r.orig_hash !== r.hash ? { fileChanged: true, fileChanges: fileChanges(r) } : {}),
@@ -287,6 +304,8 @@ function fileChanges(r: TrackRow): FileChange[] {
 
 /** Правки «только в MUSICH»: что из тегов подменено (year 0 — года нет) */
 interface Overrides {
+  genre?: string
+  lyrics?: string
   title?: string
   artist?: string
   album?: string
@@ -351,7 +370,7 @@ async function moveFile(src: string, dst: string) {
   }
 }
 // Версия разбора тегов: 1 — появился номер трека, 2 — ReplayGain. Строки с меньшей версией дочитывает backfillTags
-const TAGS_V = 2
+const TAGS_V = 3
 
 
 // Один ли это файл: на Windows регистр в пути не важен
@@ -505,7 +524,6 @@ export class Library {
     for (const u of this.db.prepare('SELECT login FROM users WHERE login IS NOT NULL').all() as { login: string }[])
       await rm(join(this.uploadFolder(), u.login, TMP_DIR_NAME), { recursive: true, force: true })
     void this.backfillTags()
-      .then(() => this.numberMissing())
       .then(() => this.restoreTagCovers())
       .catch((e: Error) => this.log.warn({ err: e.message }, 'фоновое дочитывание упало'))
   }
@@ -566,13 +584,13 @@ export class Library {
           /* файл пропал или не читается — запомним, что пробовали */
         }
         const trackNo = tags?.trackNo ?? cur.track_no
-        const changed = !!tags && (trackNo !== cur.track_no || tags.gain != null || tags.albumGain != null)
+        const changed = !!tags && ((tags.genre ?? null) !== cur.genre || trackNo !== cur.track_no || tags.gain != null || tags.albumGain != null)
         tx(this.db, () => {
           // seq двигаем, только если что-то нашлось: клиентам незачем перекачивать трек без изменений
           if (changed) {
             this.db
-              .prepare('UPDATE tracks SET track_no = ?, rg_track = ?, rg_album = ?, rg_peak = ?, tags_v = ?, seq = ? WHERE id = ?')
-              .run(trackNo, tags!.gain ?? null, tags!.albumGain ?? null, tags!.peak ?? null, TAGS_V, nextSeq(this.db), r.id)
+              .prepare('UPDATE tracks SET track_no = ?, rg_track = ?, rg_album = ?, rg_peak = ?, genre = ?, tags_v = ?, seq = ? WHERE id = ?')
+              .run(trackNo, tags!.gain ?? null, tags!.albumGain ?? null, tags!.peak ?? null, tags!.genre ?? null, TAGS_V, nextSeq(this.db), r.id)
             updated++
           } else this.db.prepare('UPDATE tracks SET tags_v = ? WHERE id = ?').run(TAGS_V, r.id)
         })
@@ -680,9 +698,16 @@ export class Library {
    * Загрузка через API: файл уже лежит во временной папке, хэш посчитан.
    * created = false, если такой трек уже был в хранилище (файл-дубликат удаляется).
    */
-  async ingestUpload(userId: string, tmpFile: string, hash: string, originalName: string, source?: string): Promise<{ track: Track; created: boolean }> {
+  async ingestUpload(userId: string, tmpFile: string, hash: string, originalName: string, source?: string, replicaId?: string, freshFor?: string): Promise<{ track: Track; created: boolean }> {
     const res = await this.withLock(`hash:${userId}:${hash}`, async () => {
-      const existing = this.trackByHash(userId, hash)
+      let existing = this.trackByHash(userId, hash)
+      // Только явный выбор пользователя создаёт вторую запись. Старая остаётся в корзине.
+      if (existing?.status === 'deleted' && !existing.unlinked) {
+        if (freshFor === existing.id) replicaId = createHash('sha256').update(randomUUID()).digest('hex').slice(0, 16)
+        if (replicaId && replicaId !== existing.id) existing = undefined
+      }
+      if (replicaId && existing && existing.id !== replicaId)
+        throw new HttpError(409, 'mesh_identity', 'Конфликт идентификаторов треков')
       if (existing?.status === 'available' && existing.path && existsSync(existing.path)) {
         await rm(tmpFile, { force: true })
         return { track: toTrack(existing), created: false }
@@ -693,7 +718,9 @@ export class Library {
         throw new HttpError(409, 'deleted', 'Этот трек удалён в хранилище — вернуть его можно в «Сервер → Конфликты»')
       }
       // новый трек получает id от отпечатка файла; вернувшийся (файл пропал или папку убирали) — свой прежний id
-      const id = existing?.id ?? this.trackIdFor(userId, hash)
+      const id = existing?.id ?? replicaId ?? this.trackIdFor(userId, hash)
+      if (replicaId && (!TRACK_ID_RE.test(replicaId) || id !== replicaId || (!existing && this.trackRow(id))))
+        throw new HttpError(409, 'mesh_identity', 'Конфликт идентификаторов треков')
       const format = audioFormat(originalName)
       if (!format) throw new HttpError(415, 'unsupported_media_type', `Неизвестный формат файла «${originalName}»`)
       let parsed: ParsedFile
@@ -711,21 +738,26 @@ export class Library {
       // повторная заливка трека, чей файл пропал с диска, — это не новый трек
       return { track: this.getTrack(id)!, created: existing?.status !== 'available' }
     })
-    if (!res.created) return res
-    const numbered = await this.ensureNumber(res.track.id)
-    return numbered ? { track: numbered.track, created: true } : res
+    return res
   }
 
   /**
    * У каждого трека должен быть номер («№»): если в тегах его нет — следующий после самого большого,
    * записывается в файл (id трека прежний). Номера раздаются строго по одному, чтобы две загрузки не получили один
    */
-  private ensureNumber(id: string): Promise<{ track: Track; previousId: string } | null> {
+  private ensureNumber(id: string, fresh = false): Promise<{ track: Track; previousId: string } | null> {
     // нумерация своя у каждого пользователя
     return this.withLock(`#numbering:${this.trackRow(id)?.user_id}`, async () => {
       const r = this.trackRow(id)
-      if (!r || r.status !== 'available' || r.track_no != null || !this.prefs(r.user_id).autoNumber) return null
-      const { mx } = this.db.prepare("SELECT MAX(track_no) AS mx FROM tracks WHERE user_id = ? AND status = 'available'").get(r.user_id) as { mx: number | null }
+      if (!r || r.status !== 'available' || !this.prefs(r.user_id).autoNumber) return null
+      // свой номер в тегах оставляем, если он свободен. Загруженный трек с занятым номером (трек 67 из альбома, а у
+      // тебя уже есть №67) встал бы в середину списка — он новый, поэтому получает следующий после последнего
+      if (r.track_no != null) {
+        if (!fresh) return null
+        const taken = this.db.prepare("SELECT 1 FROM tracks WHERE user_id = ? AND status = 'available' AND track_no = ? AND id <> ?").get(r.user_id, r.track_no, id)
+        if (!taken) return null
+      }
+      const { mx } = this.db.prepare("SELECT MAX(track_no) AS mx FROM tracks WHERE user_id = ? AND status = 'available' AND id <> ?").get(r.user_id, id) as { mx: number | null }
       try {
         return await this.renameTrack(id, { trackNo: (mx ?? 0) + 1 })
       } catch (e) {
@@ -745,7 +777,6 @@ export class Library {
 
   /** Файл нашёлся в одной из папок с музыкой при сканировании */
   ingestScanned(abs: string): Promise<'added' | 'moved' | 'skipped'> {
-    let addedId = ''
     // чей файл — по папке (и подпапке загрузок пользователя); хозяина нет (сервер не настроен) — отдавать некому
     const userId = this.userForPath(abs)
     if (!userId) return Promise.resolve('skipped')
@@ -783,12 +814,7 @@ export class Library {
         await this.saveTagCover(id, parsed.picture)
         this.writeTrack(userId, id, hash, abs, size, format, fileName, parsed, existing)
         this.db.prepare('UPDATE tracks SET mtime = ? WHERE id = ?').run(mtimeMs, id)
-        addedId = id
         return 'added' as const
-      }).then(async (res) => {
-        // номер — уже вне блокировки: ensureNumber сам переписывает файл через renameTrack
-        if (res === 'added') await this.ensureNumber(addedId)
-        return res
       }),
     )
   }
@@ -806,21 +832,32 @@ export class Library {
         this.db
           .prepare(
             `UPDATE tracks SET title = ?, artist = ?, album = ?, year = ?, track_no = ?, duration = ?, size = ?, format = ?, file_name = ?,
-               path = ?, tag_cover_mime = ?, added_at = ?, status = 'available', unlinked = 0, source = ?, tags_v = ?, hash = ?, seq = ? WHERE id = ?`,
+               path = ?, tag_cover_mime = ?, added_at = ?, status = 'available', unlinked = 0, source = ?, tags_v = ?, hash = ?, media_hash = ?, seq = ? WHERE id = ?`,
           )
           .run(t.title, t.artist, t.album, t.year ?? null, t.trackNo ?? null, t.duration, size, format, fileName, path, coverMime,
-            back ? now() : existing.added_at, back ? (source ?? null) : existing.source, TAGS_V, hash, seq, id)
+            back ? now() : existing.added_at, back ? (source ?? null) : existing.source, TAGS_V, hash, hash, seq, id)
       } else {
         this.db
           .prepare(
-            `INSERT INTO tracks (id, title, artist, album, year, track_no, duration, size, format, file_name, path, tag_cover_mime, added_at, status, source, tags_v, hash, orig_hash,
+            `INSERT INTO tracks (id, title, artist, album, year, track_no, duration, size, format, file_name, path, tag_cover_mime, added_at, status, source, tags_v, hash, orig_hash, media_hash,
                orig_title, orig_artist, orig_album, orig_year, orig_track_no, seq, user_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(id, t.title, t.artist, t.album, t.year ?? null, t.trackNo ?? null, t.duration, size, format, fileName, path, coverMime, now(),
-            source ?? null, TAGS_V, hash, hash, t.title, t.artist, t.album, t.year ?? null, t.trackNo ?? null, seq, userId)
+            source ?? null, TAGS_V, hash, hash, hash, t.title, t.artist, t.album, t.year ?? null, t.trackNo ?? null, seq, userId)
       }
-      this.rememberHash(userId, hash, id)
+      if (t.genre || existing?.genre) this.db.prepare('UPDATE tracks SET genre = ? WHERE id = ?').run(t.genre ?? null, id)
+      if (!existing || existing.library_order == null) {
+        this.db.prepare(`UPDATE tracks SET
+          library_order = (SELECT COALESCE(MIN(library_order), 0) - 1024 FROM tracks WHERE user_id = ?),
+          order_seed = (SELECT COALESCE(MIN(order_seed), 0) - 1 FROM tracks WHERE user_id = ?),
+          order_born = '~'
+          WHERE id = ?`).run(userId, userId, id)
+      }
+      if (!existing || existing.status === 'deleted') retryLibraryMoves(this.db, userId, id)
+      // Восстановление не должно перехватить отпечаток уже добавленного исходника.
+      const owner = existing?.status === 'deleted' ? this.trackByHash(userId, hash) : undefined
+      if (!owner || owner.id === id || owner.status !== 'available') this.rememberHash(userId, hash, id)
       this.setGain(id, t)
       this.applyOv(id)
     })
@@ -885,11 +922,15 @@ export class Library {
   }
 
   /** Своя обложка альбома — во все файлы альбома. Трек, который не удалось переписать, не мешает остальным */
-  async embedAlbumCover(userId: string, album: string): Promise<{ done: number; failed: number }> {
+  async embedAlbumCover(userId: string, album: string, ids?: string[]): Promise<{ done: number; failed: number }> {
     const own = this.customCover(userId, 'album', album)
     if (!own) throw notFound('У альбома нет своей обложки')
     const data = await readFile(own.path)
-    const rows = this.db.prepare("SELECT id FROM tracks WHERE user_id = ? AND status = 'available' AND album = ?").all(userId, album) as { id: string }[]
+    const albumRows = this.db.prepare("SELECT id, artist FROM tracks WHERE user_id = ? AND status = 'available' AND album = ?").all(userId, album) as { id: string; artist: string }[]
+    if (!ids && new Set(albumRows.map(row => row.artist)).size > 1) throw badRequest('Уточните список треков альбома')
+    const selected = ids && new Set(ids)
+    const rows = selected ? albumRows.filter(row => selected.has(row.id)) : albumRows
+    if (selected && rows.length !== selected.size) throw badRequest('Состав альбома изменился')
     let done = 0
     let failed = 0
     for (const r of rows) {
@@ -986,8 +1027,7 @@ export class Library {
       this.db.prepare('DELETE FROM conflicts WHERE id = ?').run(id)
       return this.getTrack(c.track_id)!
     })
-    const numbered = await this.numberRestored(c.track_id)
-    return numbered?.track ?? res
+    return res
   }
 
   /** «Это разные треки» — группу возможных дублей больше не показываем */
@@ -998,6 +1038,29 @@ export class Library {
   }
 
   /** Убрать правки «только в MUSICH»: снова как в тегах файла */
+  // Жанр и выбранный текст — общие правки библиотеки. Аудиофайл не меняется.
+  setDetails(userId: string, id: string, patch: Pick<Overrides, 'genre' | 'lyrics'>) {
+    return this.withLock(id, async () => {
+      const row = this.trackRow(id)
+      if (!row || row.user_id !== userId || row.status !== 'available') throw notFound('Трек не найден')
+      const ov = parseOv(row.ov)
+      if (patch.genre !== undefined) {
+        if (patch.genre.length > 240) throw badRequest('Слишком длинный жанр')
+        ov.genre = patch.genre.trim()
+      }
+      if (patch.lyrics !== undefined) {
+        if (!patch.lyrics.trim() || patch.lyrics.length > 150000 || patch.lyrics.includes('\0')) throw badRequest('Некорректный текст')
+        ov.lyrics = patch.lyrics
+      }
+      const updated = JSON.stringify(ov)
+      if (updated !== row.ov) tx(this.db, () => {
+        this.db.prepare('UPDATE tracks SET ov=?, seq=? WHERE user_id=? AND id=?')
+          .run(updated, nextSeq(this.db), userId, id)
+      })
+      return this.getTrack(id)!
+    })
+  }
+
   resetOverrides(userId: string, id: string): Promise<Track> {
     return this.withLock(id, async () => {
       const r = this.trackRow(id)
@@ -1063,7 +1126,7 @@ export class Library {
   }
 
   /** Удаление из хранилища: надгробие, а файл — в корзину (не вышло перенести — удаляем, как раньше) */
-  deleteTrack(userId: string, id: string): Promise<void> {
+  deleteTrack(userId: string, id: string, requireTrash = false, deletedAt?: string): Promise<void> {
     return this.withLock(id, async () => {
       const r = this.trackRow(id)
       if (!r || r.user_id !== userId) throw notFound('Трек не найден')
@@ -1071,6 +1134,7 @@ export class Library {
       let trashed: string | null = null
       if (r.path && existsSync(r.path)) {
         trashed = await this.moveToTrash(r.path, id).catch((e: Error) => {
+          if (requireTrash) throw e
           this.log.warn({ file: r.path, err: e.message }, 'не удалось убрать файл в корзину — удаляю')
           return null
         })
@@ -1081,7 +1145,7 @@ export class Library {
         if (trashed) {
           this.db
             .prepare('INSERT OR REPLACE INTO trash (track_id, file, orig_path, deleted_at, user_id) VALUES (?, ?, ?, ?, ?)')
-            .run(id, trashed, r.path, now(), userId)
+            .run(id, trashed, r.path, deletedAt ?? now(), userId)
         }
       })
       if (r.path && !trashed) {
@@ -1090,10 +1154,6 @@ export class Library {
         )
       }
       await rm(join(this.tagCoverDir, id), { force: true })
-      // номер у трека был свой (не делил его с другим) — закрываем дыру: всё, что после, на единицу назад
-      if (this.prefs(userId).shiftOnDelete && r.track_no != null && !this.db.prepare("SELECT 1 FROM tracks WHERE user_id = ? AND status = 'available' AND track_no = ?").get(userId, r.track_no)) {
-        void this.shiftAfter(userId, r.track_no)
-      }
     })
   }
 
@@ -1110,6 +1170,10 @@ export class Library {
     const dst = join(dir, `${id}${extname(path)}`)
     await moveFile(path, dst)
     return dst
+  }
+
+  trashEntry(userId: string, id: string) {
+    return this.db.prepare('SELECT deleted_at, file FROM trash WHERE user_id=? AND track_id=?').get(userId, id) as {deleted_at: string; file: string} | undefined
   }
 
   listTrash(userId: string): TrashItem[] {
@@ -1139,7 +1203,7 @@ export class Library {
    * Вернуть трек из корзины на прежнее место. Его номер за это время мог занять другой (сдвиг после удаления) —
    * тогда трек встаёт в конец, чтобы не раздвигать середину
    */
-  async restoreTrash(userId: string, id: string): Promise<Track> {
+  async restoreTrash(userId: string, id: string, keepConflict = false): Promise<Track> {
     await this.withLock(id, async () => {
       const e = this.db.prepare('SELECT file, orig_path FROM trash WHERE track_id = ? AND user_id = ?').get(id, userId) as { file: string; orig_path: string } | undefined
       const r = this.trackRow(id)
@@ -1158,40 +1222,31 @@ export class Library {
       const parsed = await readFileTags(target, basename(target))
       const { size, mtimeMs } = await stat(target)
       await this.saveTagCover(id, parsed.picture)
+      const mark = keepConflict ? this.db.prepare('SELECT COALESCE(MAX(id),0) AS m FROM journal_pending').get()!.m : 0
       this.writeTrack(userId, id, r.hash ?? id, target, size, r.format, r.file_name, parsed, r, r.source ?? undefined)
       // это не новый трек: прежняя дата добавления, корзина больше не держит файл
       tx(this.db, () => {
         this.db.prepare('UPDATE tracks SET added_at = ?, mtime = ? WHERE id = ?').run(r.added_at, mtimeMs, id)
         this.db.prepare('DELETE FROM trash WHERE track_id = ?').run(id)
+        // Временное возвращение до выбора пользователя не является решением конфликта.
+        if (keepConflict) this.db.prepare("DELETE FROM journal_pending WHERE id>? AND entity='track' AND key=?").run(mark, id)
       })
     })
-    const moved = await this.numberRestored(id)
-    return moved?.track ?? this.getTrack(id)!
-  }
-
-  private numberRestored(id: string): Promise<{ track: Track; previousId: string } | null> {
-    return this.withLock(`#numbering:${this.trackRow(id)?.user_id}`, async () => {
-      const r = this.trackRow(id)
-      if (!r || r.status !== 'available') return null
-      const u = r.user_id
-      if (r.track_no == null ? !this.prefs(u).autoNumber : !this.db.prepare("SELECT 1 FROM tracks WHERE user_id = ? AND status = 'available' AND track_no = ? AND id <> ?").get(u, r.track_no, id)) return null
-      const { mx } = this.db.prepare("SELECT MAX(track_no) AS mx FROM tracks WHERE user_id = ? AND status = 'available' AND id <> ?").get(u, id) as { mx: number | null }
-      try {
-        return await this.renameTrack(id, { trackNo: (mx ?? 0) + 1 })
-      } catch (e) {
-        this.log.warn({ id, err: (e as Error).message }, 'возврат из корзины: не удалось записать номер')
-        return null
-      }
-    })
+    return this.getTrack(id)!
   }
 
   /** Стереть из корзины насовсем: один трек или всё */
-  async purgeTrash(userId: string, id?: string) {
+  async purgeTrash(userId: string, id?: string, deletedAt?: string) {
     const rows = (id
       ? this.db.prepare('SELECT track_id, file FROM trash WHERE track_id = ? AND user_id = ?').all(id, userId)
       : this.db.prepare('SELECT track_id, file FROM trash WHERE user_id = ?').all(userId)) as { track_id: string; file: string }[]
     if (id && !rows.length) throw notFound('В корзине такого трека нет')
-    for (const r of rows) await this.dropTrash(r)
+    for (const r of rows) await this.withLock(r.track_id, async () => {
+      const current = this.trashEntry(userId, r.track_id)
+      if (!current || current.file !== r.file || (deletedAt && current.deleted_at !== deletedAt))
+        throw notFound('В корзине такого трека нет')
+      await this.dropTrash(r)
+    })
   }
 
   /** Истёк срок — стираем сами; заодно то, что вернулось другим путём (тот же файл залили заново) */
@@ -1213,8 +1268,22 @@ export class Library {
     if (rows.length) this.log.info({ tracks: rows.length }, 'корзина: старые треки стёрты')
   }
 
+  meshVersionDir(uid: string, id: string) {
+    if (!TRACK_ID_RE.test(id)) throw badRequest('Неизвестный трек')
+    return join(this.cfg.dataDir, 'mesh', createHash('sha256').update(uid).digest('hex').slice(0, 16), 'versions', id)
+  }
+
   private async dropTrash(r: { track_id: string; file: string }) {
-    await rm(r.file, { force: true }).catch((e: Error) => this.log.warn({ file: r.file, err: e.message }, 'корзина: не удалось стереть файл'))
+    const track = this.trackRow(r.track_id)
+    if (track?.status === 'deleted' && track.user_id && TRACK_ID_RE.test(r.track_id)) {
+      const dir = this.meshVersionDir(track.user_id, r.track_id)
+      const files = await readdir(dir).catch((err) => {
+        if (err.code === 'ENOENT') return []
+        throw err
+      })
+      for (const hash of files) if (TRACK_ID_RE.test(hash)) await rm(join(dir, hash), { force: true })
+    }
+    await rm(r.file, { force: true })
     this.db.prepare('DELETE FROM trash WHERE track_id = ?').run(r.track_id)
   }
 
@@ -1240,16 +1309,20 @@ export class Library {
     })
   }
 
-  /**
-   * Пронумеровать всю библиотеку подряд 1…N в нынешнем порядке (по номеру, при равных — кто раньше добавлен).
-   * Закрывает дыры и разводит одинаковые номера; переписывает только те треки, чей номер меняется.
-   * Идёт в фоне; возвращает, сколько треков поменяют номер
-   */
+  private numberingJobs = new Map<string, { total: number; done: number; failed: number; running: boolean }>()
+
+  numberingStatus(userId: string) {
+    return this.numberingJobs.get(userId) ?? { total: 0, done: 0, failed: 0, running: false }
+  }
+
   renumberAll(userId: string): { changes: number } {
+    if (this.numberingStatus(userId).running) throw new HttpError(409, 'numbering_in_progress', 'Запись порядка уже выполняется')
     const rows = this.db
-      .prepare("SELECT id, track_no FROM tracks WHERE user_id = ? AND status = 'available' ORDER BY track_no IS NULL, track_no, added_at, id")
+      .prepare("SELECT id, track_no FROM tracks WHERE user_id = ? AND status = 'available' ORDER BY library_order DESC, id")
       .all(userId) as { id: string; track_no: number | null }[]
     const plan = rows.map((r, i) => ({ id: r.id, from: r.track_no, to: i + 1 })).filter((p) => p.from !== p.to)
+    const job = { total: plan.length, done: 0, failed: 0, running: true }
+    this.numberingJobs.set(userId, job)
     void this.withLock(`#numbering:${userId}`, async () => {
       let failed = 0
       for (const [i, p] of plan.entries()) {
@@ -1258,9 +1331,12 @@ export class Library {
           await this.renameTrack(p.id, { trackNo: p.to })
         } catch (e) {
           failed++
+          job.failed = failed
           this.log.warn({ id: p.id, err: (e as Error).message }, 'перенумерация: трек пропущен')
         }
+        job.done++
       }
+      job.running = false
       this.log.info({ changed: plan.length - failed, failed }, 'библиотека пронумерована подряд')
     })
     return { changes: plan.length }
@@ -1368,7 +1444,8 @@ export class Library {
         }
 
         const { size, mtimeMs } = await stat(target)
-        await this.updateFromFile(old, newHash, target, size, mtimeMs, parsed, materialize ? null : old.ov)
+        const remaining = ov.genre !== undefined || ov.lyrics !== undefined ? JSON.stringify({ genre: ov.genre, lyrics: ov.lyrics }) : null
+        await this.updateFromFile(old, newHash, target, size, mtimeMs, parsed, materialize ? remaining : old.ov, true)
         this.log.info({ id, hash: newHash, file: target }, 'теги записаны в файл')
         return { track: this.getTrack(id)!, previousId: id }
       } finally {
@@ -1379,23 +1456,59 @@ export class Library {
 
   /**
    * Файл трека теперь другой (теги переписали в MUSICH или прямо на диске): тот же трек и id, новые теги и отпечаток.
-   * Старый отпечаток остаётся в истории — старую копию файла сервер узнает
+   * Старый отпечаток остаётся в истории — старую копию файла сервер узнает.
+   * tagsOnly — MUSICH переписал одни текстовые теги (номер, название…): звук и обложка прежние, версия для
+   * скачивания (media_hash) не меняется. Вшитая обложка или правка на диске — новая версия
    */
-  private async updateFromFile(old: TrackRow, hash: string, target: string, size: number, mtime: number, parsed: ParsedFile, ov: string | null = old.ov) {
+  private async updateFromFile(old: TrackRow, hash: string, target: string, size: number, mtime: number, parsed: ParsedFile, ov: string | null = old.ov, tagsOnly = false, fromMesh = false) {
     const id = old.id
+    const media = tagsOnly ? (old.media_hash ?? old.hash ?? id) : hash
     await this.saveTagCover(id, parsed.picture)
     const t = parsed.tags
     tx(this.db, () => {
+      const mark = fromMesh ? this.db.prepare('SELECT COALESCE(MAX(id),0) AS m FROM journal_pending').get()!.m : 0
       this.db
         .prepare(
-          `UPDATE tracks SET title = ?, artist = ?, album = ?, year = ?, track_no = ?, file_name = ?, path = ?, size = ?, mtime = ?,
-             tag_cover_mime = ?, hash = ?, ov = ?, seq = ? WHERE id = ?`,
+          `UPDATE tracks SET title = ?, artist = ?, album = ?, year = ?, track_no = ?, file_name = ?, path = ?, size = ?, mtime = ?, duration = ?,
+             tag_cover_mime = ?, hash = ?, media_hash = ?, ov = ?, seq = ? WHERE id = ?`,
         )
         .run(t.title, t.artist, t.album, t.year ?? null, t.trackNo ?? null, basename(target), target, size, mtime,
-          parsed.picture?.mime ?? null, hash, ov, nextSeq(this.db), id)
+          fromMesh ? t.duration : old.duration, parsed.picture?.mime ?? null, hash, media, ov, nextSeq(this.db), id)
       this.rememberHash(old.user_id, hash, id)
       this.setGain(id, t)
       this.applyOv(id)
+      if (fromMesh) this.db.prepare("DELETE FROM journal_pending WHERE id>? AND entity='track' AND key=?").run(mark, id)
+    })
+  }
+
+  /** Только по явному выбору версии. Обе копии уже проверены и сохранены в архиве Mesh. */
+  async selectMeshFile(uid: string, id: string, expected: string, source: string, hash: string, backup: string, current: () => boolean) {
+    return this.withLock(id, async () => {
+      const old = this.trackRow(id)
+      if (!old || old.user_id !== uid || !old.path || old.status !== 'available' || (old.hash ?? id) !== expected) return false
+      const path = old.path
+      const dir = join(dirname(path), TMP_DIR_NAME)
+      await mkdir(dir, { recursive: true })
+      const tmp = join(dir, randomUUID() + extname(path))
+      try {
+        await copyFile(source, tmp)
+        if (await hashFile(tmp) !== hash || await hashFile(backup) !== expected) return false
+        const parsed = await readFileTags(tmp, basename(path))
+        const clash = this.trackByHash(uid, hash)
+        if (clash && clash.id !== id && clash.status === 'available') return false
+        const actual = await hashFile(path)
+        if ((actual !== expected && actual !== hash) || !current()) return false
+        await rename(tmp, path)
+        try {
+          const { size, mtimeMs } = await stat(path)
+          await this.updateFromFile(old, hash, path, size, mtimeMs, parsed, old.ov, false, true)
+        } catch (error) {
+          await copyFile(backup, tmp)
+          await rename(tmp, path)
+          throw error
+        }
+        return true
+      } finally { await rm(tmp, { force: true }) }
     })
   }
 
@@ -1841,13 +1954,12 @@ export class Library {
     if (kind === 'playlist') this.db.prepare('UPDATE playlists SET seq = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(seq, now(), key, userId)
   }
 
-  async setCover(userId: string, kind: CoverKind | 'playlist', key: string, mime: string, data: Buffer): Promise<void> {
+  async setCover(userId: string, kind: CoverKind | 'playlist', key: string, mime: string, data: Buffer, overlay = false): Promise<void> {
     this.checkCoverTarget(userId, kind, key)
-    // картинки «вшивать в файлы»: обложка трека вшивается в сам файл, своя картинка в MUSICH больше не нужна
-    if (kind === 'track' && this.prefs(userId).coverMode === 'file') {
+    // Сохраняем картинку и как отдельный ресурс Mesh: track.file переносит теги,
+    // но не передаёт изображение устройствам с уже скачанной музыкой.
+    if (!overlay && kind === 'track' && this.prefs(userId).coverMode === 'file') {
       await this.embedCover(key, mime, data)
-      await this.deleteCover(userId, 'track', key)
-      return
     }
     const ext = IMAGE_EXT[mime]
     // в имени файла — и пользователь: обложки альбомов с одним названием у двоих разные
@@ -1933,12 +2045,31 @@ export class Library {
     return r && toDevice(r)
   }
 
+  meshDevices(userId: string): Device[] {
+    const rows = this.db.prepare(`SELECT * FROM devices WHERE user_id = ?
+      AND COALESCE(hw_id, '') NOT GLOB 'web-*' AND COALESCE(json_extract(info, '$.client'), '') != 'web'
+      ORDER BY last_seen_at DESC`).all(userId) as unknown as DeviceRow[]
+    return rows.map(toDevice)
+  }
+
   listDevices(userId: string): Device[] {
     return (this.db.prepare('SELECT * FROM devices WHERE user_id = ? ORDER BY created_at, id').all(userId) as unknown as DeviceRow[]).map(toDevice)
   }
 
+  // Срез каталога после сканирования. Не заменяет проверку файла перед удалением.
+  indexedFiles(userId: string) {
+    return this.db.prepare("SELECT id FROM tracks WHERE user_id = ? AND status = 'available' AND path IS NOT NULL")
+      .all(userId).map((row) => String(row.id))
+  }
+
+  deviceLibraries(userId: string) {
+    const rows = this.db.prepare(`SELECT l.device_id, l.node, l.ids, l.reported_at FROM device_libraries l
+      JOIN devices d ON d.id = l.device_id WHERE d.user_id = ?`).all(userId)
+    return rows.map((r) => ({ id: r.device_id, node: r.node, ids: JSON.parse(String(r.ids)), at: r.reported_at }))
+  }
+
   /** Устройство на связи; status — что у него ждёт синхронизации (synced: всё сделано прямо сейчас) */
-  deviceSeen(userId: string, id: string, status?: { pendingUp?: number; pendingDown?: number; synced?: boolean; info?: DeviceInfo }): Device {
+  deviceSeen(userId: string, id: string, status?: { pendingUp?: number; pendingDown?: number; synced?: boolean; info?: DeviceInfo; library?: { node?: string; ids: string[] } }): Device {
     const ts = now()
     if (status?.info) this.db.prepare('UPDATE devices SET info = ? WHERE id = ? AND user_id = ?').run(JSON.stringify(status.info), id, userId)
     const res = status
@@ -1949,6 +2080,11 @@ export class Library {
           .run(ts, status.pendingUp ?? 0, status.pendingDown ?? 0, status.synced ? 1 : 0, ts, id, userId)
       : this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ? AND user_id = ?').run(ts, id, userId)
     if (!res.changes) throw notFound('Устройство не найдено')
+    if (status?.library) {
+      this.db.prepare(`INSERT INTO device_libraries(device_id,node,ids,reported_at) VALUES (?,?,?,?)
+        ON CONFLICT(device_id) DO UPDATE SET node=excluded.node, ids=excluded.ids, reported_at=excluded.reported_at`)
+        .run(id, status.library.node ?? null, JSON.stringify([...new Set(status.library.ids)]), ts)
+    }
     return this.device(userId, id)!
   }
 
@@ -1977,13 +2113,12 @@ export class Library {
     if (!res.changes) throw notFound('Устройство не найдено')
   }
 
-  /**
-   * Забыть устройства, которые не появлялись дольше days дней: удалённое приложение, браузер с очищенными данными.
-   * Вернётся — зарегистрируется заново, на устройство ссылаются по имени, не по id
-   */
+  // Постоянные узлы могут быть выключены месяцами. Чистим только старые регистрации браузеров.
   pruneDevices(days: number): number {
     const before = new Date(Date.now() - days * 86_400_000).toISOString()
-    return Number(this.db.prepare('DELETE FROM devices WHERE last_seen_at < ?').run(before).changes)
+    this.db.prepare("DELETE FROM tokens WHERE client = 'web' AND last_used_at < ?").run(before)
+    return Number(this.db.prepare(`DELETE FROM devices WHERE last_seen_at < ? AND
+      (hw_id GLOB 'web-*' OR json_extract(info, '$.client') = 'web')`).run(before).changes)
   }
 
   // ---------- сводка для главной и страницы «Сервер» ----------
@@ -2059,6 +2194,14 @@ export class Library {
     // курсор из будущего (база пересоздана) — отдаём всё, иначе клиент застрянет навсегда
     if (since > currentSeq(this.db)) since = 0
     const tracks = (this.db.prepare(`${TRACK_SELECT} WHERE t.user_id = ? AND t.seq > ? ORDER BY t.seq, t.id`).all(userId, since) as unknown as TrackRow[]).map(toTrack)
+    if (tracks.some((t) => t.status === 'deleted')) {
+      const date = this.db.prepare('SELECT deleted_at FROM trash WHERE user_id=? AND track_id=?')
+      for (const t of tracks) {
+        if (t.status !== 'deleted' || t.unlinked || t.replacedBy) continue
+        const row = date.get(userId, t.id)
+        if (row) t.trashedAt = String(row.deleted_at)
+      }
+    }
     const playlists = (this.db.prepare(`${PLAYLIST_SELECT} WHERE p.user_id = ? AND p.seq > ? ORDER BY p.seq, p.id`).all(userId, since) as unknown as PlaylistRow[]).map(
       toPlaylist,
     )

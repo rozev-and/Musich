@@ -1,0 +1,68 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1200" height="250" viewBox="0 0 1200 250" role="img" aria-labelledby="name">
+  <title id="name">MUSICH</title>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse" x="10" y="5">
+      <circle cx="10" cy="10" r="1.15" fill="#343437"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="250" rx="26"/></clipPath>
+    <linearGradient id="record" x1="0" x2="1" y1=".1" y2=".9">
+      <stop stop-color="#141417"/><stop offset=".34" stop-color="#09090b"/>
+      <stop offset=".53" stop-color="#353538"/><stop offset=".69" stop-color="#111113"/>
+      <stop offset="1" stop-color="#070709"/>
+    </linearGradient>
+    <linearGradient id="label" x2="1" y2="1">
+      <stop stop-color="#ff4446"/><stop offset=".57" stop-color="#e21925"/><stop offset="1" stop-color="#ae0719"/>
+    </linearGradient>
+    <linearGradient id="arm" x2=".95" y2=".1">
+      <stop stop-color="#a3a3a9"/><stop offset=".45" stop-color="#fafafa"/><stop offset="1" stop-color="#b2b2ba"/>
+    </linearGradient>
+    <g id="band" fill="none" stroke="#e9e9ee" stroke-opacity=".14" stroke-width=".9">
+      <circle r="200"/><circle r="196"/><circle r="192"/><circle r="188"/><circle r="184"/>
+      <circle r="180"/><circle r="176"/><circle r="172"/><circle r="168"/><circle r="164"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="#0b0b0d" d="M0 0h1200v250H0z"/>
+    <path fill="url(#grid)" d="M0 0h1200v250H0z"/>
+    <!-- Seven rows of lights form the wordmark. -->
+    <g transform="translate(68 59)" fill="none" stroke="#f8f8f6" stroke-width="11.5" stroke-linecap="round" stroke-dasharray=".01 13.99">
+      <path d="M0 84V0 M14 14h.1 M28 28h.1 M42 42h.1 M56 28h.1 M70 14h.1 M84 0v84"/>
+      <path d="M112 0v70 M126 84h56 M196 70V0"/>
+      <path d="M294 0h-70 M210 14v14 M224 42h56 M294 56v14 M280 84h-70" transform="translate(14 0)"/>
+      <path d="M336 0h56 M364 14v56 M336 84h56"/>
+      <path d="M504 14h.1 M490 0h-56 M420 14v56 M434 84h56 M504 70h.1"/>
+      <path d="M532 0v84 M546 42h56 M616 0v84"/>
+      <circle cx="644" cy="84" r="7" stroke="none" fill="#f32332"/>
+    </g>
+    <g transform="translate(62 183)" fill="#f6f6f6">
+      <path d="M1 0h3v18H1zM19 0v18L5 9zM93 0h3v18h-3zM78 0v18l14-9z"/>
+      <path d="M42 -3l19 12-19 12z"/>
+      <rect x="123" y="7" width="475" height="4" rx="2" fill="#37373a"/>
+      <rect x="123" y="7" width="156" height="4" rx="2" fill="#ee2333"/>
+      <circle cx="279" cy="9" r="7" fill="#f8f8f6"/>
+      <path d="M640 20C636 16 628 11 628 5A6.5 6.5 0 0 1 640 1A6.5 6.5 0 0 1 652 5C652 11 644 16 640 20Z" fill="#f32332"/>
+    </g>
+    <g transform="translate(965 125)">
+      <circle r="209" fill="url(#record)" stroke="#404044" stroke-width="2"/>
+      <use xlink:href="#band"/><use xlink:href="#band" transform="scale(.79)"/><use xlink:href="#band" transform="scale(.62)"/>
+      <circle r="93" fill="none" stroke="#57575a"/>
+      <circle r="86" fill="none" stroke="#363638"/>
+      <circle r="76" fill="url(#label)"/>
+      <circle r="69" fill="none" stroke="#ff9d99" stroke-opacity=".55"/>
+      <path d="M-26 -34h52M-15 -28h30M-18 36h36" stroke="#fff4e9" stroke-width="3" stroke-linecap="round"/>
+      <circle r="13" fill="#a1151b"/><circle r="9" fill="#101012" stroke="#ff6262"/>
+      <circle r="4" fill="#e1e1dc"/>
+    </g>
+    <g transform="translate(1158 37)">
+      <path d="M0 0v79l-64 70" fill="none" stroke="#08080a" stroke-width="17" stroke-linejoin="round"/>
+      <path d="M0 0v79l-64 70" fill="none" stroke="url(#arm)" stroke-width="8" stroke-linejoin="round"/>
+      <circle r="23" fill="#151518" stroke="#696970" stroke-width="2"/>
+      <circle r="14" fill="url(#arm)"/><circle r="6" fill="#111114"/>
+      <g transform="translate(-65 150) rotate(42)">
+        <rect x="-7" y="6" width="14" height="24" rx="3" fill="#ed202f"/>
+        <rect x="-12" y="-19" width="24" height="40" rx="5" fill="#272729" stroke="#77777b"/>
+        <path d="M-5 -7h10M-5 0h10M-5 7h10" stroke="#a1a1a8" stroke-width="2"/>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -66,7 +66,28 @@ export function ThemeEditor({ initial, isNew, onClose }: { initial: CustomTheme;
   ]
 
   return (
-    <Modal onClose={onClose}>
+    <Modal onClose={onClose} footer={
+      <div className="mt-1 flex gap-2">
+        {!isNew && (
+          <IconBtn
+            title={t('theme.delete')}
+            onClick={() => {
+              deleteCustomTheme(c.id)
+              onClose()
+            }}
+            className="h-12 w-12 text-muted hover:text-red"
+          >
+            <Trash size={17} />
+          </IconBtn>
+        )}
+        <button type="button" onClick={onClose} className="flex-1 rounded-full py-3 text-sm text-muted hover:text-fg">
+          {t('common.cancel')}
+        </button>
+        <button type="submit" form="musich-theme-editor" className="flex-1 rounded-full bg-sel py-3 text-sm text-on-sel">
+          {t('common.save')}
+        </button>
+      </div>
+    }>
       <div className="mb-4 flex items-start justify-between">
         <span className="label text-muted">{isNew ? t('theme.new') : t('theme.edit')}</span>
         <IconBtn title={t('common.close')} onClick={onClose} className="-mt-2 -me-2">
@@ -101,7 +122,7 @@ export function ThemeEditor({ initial, isNew, onClose }: { initial: CustomTheme;
         </div>
       </div>
 
-      <form
+      <form id="musich-theme-editor"
         onSubmit={(e) => {
           e.preventDefault()
           saveCustomTheme({ ...c, name: c.name.trim() || t('theme.namePh') })
@@ -190,26 +211,6 @@ export function ThemeEditor({ initial, isNew, onClose }: { initial: CustomTheme;
 
         <p className="text-xs text-muted">{t('theme.darkNote')}</p>
 
-        <div className="mt-1 flex gap-2">
-          {!isNew && (
-            <IconBtn
-              title={t('theme.delete')}
-              onClick={() => {
-                deleteCustomTheme(c.id)
-                onClose()
-              }}
-              className="h-12 w-12 text-muted hover:text-red"
-            >
-              <Trash size={17} />
-            </IconBtn>
-          )}
-          <button type="button" onClick={onClose} className="flex-1 rounded-full py-3 text-sm text-muted hover:text-fg">
-            {t('common.cancel')}
-          </button>
-          <button type="submit" className="flex-1 rounded-full bg-sel py-3 text-sm text-on-sel">
-            {t('common.save')}
-          </button>
-        </div>
       </form>
     </Modal>
   )

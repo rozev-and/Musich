@@ -22,10 +22,11 @@ async function start() {
   await loadLang(detectLang())
   // веб: следующий трек — заранее в память браузера (lib/webcache.ts)
   ;(await import('./lib/webcache')).registerAudioCache()
-  const { default: App } = await import('./App')
+  const [{ default: App }, { NewYearSnow }] = await Promise.all([import('./App'), import('./components/NewYearSnow')])
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />
+      <NewYearSnow />
     </StrictMode>,
   )
 }

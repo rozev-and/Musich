@@ -66,7 +66,7 @@ describe('дедупликация', () => {
 
     const r = await syncOnce(env.ctx)
     assert.deepEqual(r.linked, ['my copy.mp3'])
-    assert.equal(env.server.count('HEAD', /^\/api\/tracks\/by-hash\//), 1)
+    assert.equal(env.server.count('GET', /^\/api\/tracks\/by-hash\//), 1)
     assert.equal(env.server.count('POST', /^\/api\/tracks$/), 0)
     assert.deepEqual(await env.files(), ['my copy.mp3'], 'второй экземпляр из ленты не скачивается')
   })
@@ -125,6 +125,19 @@ describe('скачивание', () => {
 })
 
 describe('удаление', () => {
+  it('потеря серверной папки не стирает и не загружает обратно локальную копию', async () => {
+    env = await setup()
+    const data = audio()
+    const track = env.server.addTrack('Keep.mp3', data)
+    await syncOnce(env.ctx)
+    env.server.tombstone(track.id)
+    env.server.tracks.get(track.id)!.track.unlinked = true
+    assert.deepEqual((await syncOnce(env.ctx)).removedByServer, [])
+    assert.deepEqual((await syncOnce(env.ctx)).uploaded, [])
+    assert.deepEqual(await fs.readFile(path.join(env.folder, 'Keep.mp3')), data)
+    assert.equal((await env.state()).remote[track.id], undefined)
+  })
+
   it('надгробие с сервера удаляет локальный файл', async () => {
     env = await setup()
     const track = env.server.addTrack('Gone - Soon.mp3', audio())
@@ -216,7 +229,7 @@ describe('сбои сети', () => {
     env = await setup()
     env.server.fail('GET', /^\/api\/changes$/, 'reset', 2)
     env.server.fail('POST', /^\/api\/tracks$/, '500', 1)
-    env.server.fail('HEAD', /^\/api\/tracks\/by-hash\//, 'reset', 1)
+    env.server.fail('GET', /^\/api\/tracks\/by-hash\//, 'reset', 1)
     const data = audio()
     await writeOld(path.join(env.folder, 'Flaky - Net.mp3'), data)
     env.server.addTrack('Remote - One.mp3', audio())

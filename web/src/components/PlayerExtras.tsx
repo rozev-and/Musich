@@ -190,7 +190,7 @@ export function SleepButton() {
         {active && (
           <div className="mb-3 rounded-2xl bg-card-2 px-4 py-3">
             <div className="label text-muted">{t('sleep.stopIn')}</div>
-            <div className="font-dot text-3xl font-bold">{sleepAt ? fmtTime(left) : t('sleep.afterTrack')}</div>
+            <div className="font-number text-3xl font-bold">{sleepAt ? fmtTime(left) : t('sleep.afterTrack')}</div>
           </div>
         )}
         <div className="-mx-2 flex flex-col">

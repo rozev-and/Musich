@@ -48,6 +48,7 @@ export interface TrackTags {
   title: string
   artist: string
   album: string
+  genre?: string
   year?: number
   trackNo?: number // номер трека из тегов
   duration: number
@@ -60,7 +61,7 @@ export interface TrackTags {
 /** Правила из контракта: пустые теги добираем из имени файла «Артист - Название», пустой альбом = название */
 export function resolveTags(
   common: {
-    title?: string; artist?: string; album?: string; year?: number; track?: { no: number | null }
+    title?: string; artist?: string; album?: string; genre?: string[]; year?: number; track?: { no: number | null }
     replaygain_track_gain?: { dB: number }; replaygain_album_gain?: { dB: number }; replaygain_track_peak?: { ratio: number }
   },
   fileName: string,
@@ -78,7 +79,7 @@ export function resolveTags(
   const db = (v: { dB: number } | undefined) => (v && Number.isFinite(v.dB) && Math.abs(v.dB) < 60 ? Math.round(v.dB * 100) / 100 : undefined)
   const peakRatio = common.replaygain_track_peak?.ratio
   return {
-    title, artist, album, year, trackNo, duration: Math.round(durationSec ?? 0),
+    title, artist, album, ...(common.genre?.[0]?.trim() ? { genre: common.genre[0].trim() } : {}), year, trackNo, duration: Math.round(durationSec ?? 0),
     gain: db(common.replaygain_track_gain),
     albumGain: db(common.replaygain_album_gain),
     peak: peakRatio && Number.isFinite(peakRatio) && peakRatio > 0 ? Math.round(peakRatio * 10000) / 10000 : undefined,

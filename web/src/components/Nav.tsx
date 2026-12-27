@@ -1,4 +1,4 @@
-import { Disc3, HardDriveDownload, History, House, ListMusic, MicVocal, Plus, Server, Settings, Trash2, Upload, Music } from 'lucide-react'
+import { Disc3, HardDriveDownload, History, House, ListMusic, UserRound, Plug, Plus, Server, Settings, Trash2, Upload, Music } from 'lucide-react'
 import { useEffect, useState, type ComponentType } from 'react'
 import { api, type TrashItem } from '../lib/api'
 import { Logo as ServiceLogo, SERVICES } from './Integrations'
@@ -10,6 +10,7 @@ import type { Playlist, View } from '../types'
 import { PlaylistCover, usePlaylistDrop } from '../views/Playlists'
 import { TrashDialog } from './TrashDialog'
 import { cx } from './ui'
+import { usePhoneLayout } from '../lib/usePhoneLayout'
 
 /** Значок «Треки» — обычная нота lucide, в одном стиле с остальными значками меню */
 export function NoteIcon({ size = 24, strokeWidth, className }: { size?: number; strokeWidth?: number; className?: string }) {
@@ -18,13 +19,16 @@ export function NoteIcon({ size = 24, strokeWidth, className }: { size?: number;
 
 type NavIcon = ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
 
+const integrationsItem = { id: 'integrations', label: 'nav.integrations', icon: Plug } as const
+
 // label — короткая подпись (нижнее меню телефона), full — полная (сайдбар)
 const items: { id: View; label: Key; full?: Key; icon: NavIcon }[] = [
   { id: 'home', label: 'nav.home', icon: House },
   { id: 'library', label: 'nav.library', icon: NoteIcon },
   { id: 'albums', label: 'nav.albums', icon: Disc3 },
-  { id: 'artists', label: 'nav.artists', icon: MicVocal },
+  { id: 'artists', label: 'nav.artists', icon: UserRound },
   { id: 'history', label: 'nav.history', icon: History },
+  integrationsItem,
   // на хосте — страница самого сервера, в приложении — связь с ним и синхронизация; и там и там «Сервер»
   { id: 'sync', label: 'nav.server', icon: Server },
   { id: 'settings', label: 'nav.settings', icon: Settings },
@@ -39,7 +43,7 @@ export const SIDE_CHOICES: { id: SideId; label: Key; icon: NavIcon }[] = [
 // Какой раздел меню подсвечивать: плейлист живёт в «Альбомах», а страница альбома или артиста — это «Треки»
 // с отбором, но для человека он всё ещё в «Альбомах» / «Артистах»
 const useSection = () =>
-  useStore((s): View => (s.view === 'playlist' ? 'albums' : s.view === 'library' && s.scope ? (s.scope.type === 'album' ? 'albums' : 'artists') : s.view))
+  useStore((s): View => (s.view === 'playlist' ? 'albums' : s.view === 'top' || s.view === 'siteStats' ? 'history' : s.view === 'library' && s.scope ? (s.scope.type === 'album' ? 'albums' : 'artists') : s.view))
 const isActive = (section: View, id: View) => section === id
 
 export function Logo({ className }: { className?: string }) {
@@ -287,15 +291,18 @@ export const NAV_CHOICES: { id: NavId; label: Key; icon: NavIcon }[] = [
   { id: 'library', label: 'nav.library', icon: NoteIcon },
   { id: 'albums', label: 'nav.albums', icon: Disc3 },
   { id: 'playlists', label: 'nav.playlists', icon: ListMusic },
-  { id: 'artists', label: 'nav.artists', icon: MicVocal },
+  { id: 'artists', label: 'nav.artists', icon: UserRound },
   { id: 'history', label: 'nav.history', icon: History },
+  integrationsItem,
   { id: 'sync', label: 'nav.server', icon: Server },
   { id: 'settings', label: 'nav.settings', icon: Settings },
 ]
 
 export function MobileNav() {
+  const phone = usePhoneLayout()
   const section = useSection()
   const { setView, setAlbumsTab, ui, albumsTab } = usePick('setView', 'setAlbumsTab', 'ui', 'albumsTab')
+  if (!phone) return null
   // альбомы и плейлисты — одна страница с вкладками: пункт выбран, если открыта его вкладка
   const active = (id: NavId) =>
     id === 'playlists' ? section === 'albums' && albumsTab === 'mine' : id === 'albums' ? section === 'albums' && albumsTab !== 'mine' : section === id
@@ -308,7 +315,7 @@ export function MobileNav() {
   }
   const shown = ui.nav.map((id) => NAV_CHOICES.find((c) => c.id === id)).filter((c) => !!c)
   return (
-    <nav className="widget fixed inset-x-3 z-30 flex justify-around px-2 py-2 md:hidden" style={{ bottom: 'calc(0.75rem + var(--safe-bottom))' }}>
+    <nav className="widget fixed inset-x-2 z-30 flex justify-around px-2 py-2 md:hidden" style={{ bottom: 'calc(0.75rem + var(--safe-bottom))' }}>
       {/* что в панели и в каком порядке — Настройки → Интерфейс → «Нижняя панель» */}
       {shown.map(({ id, label, icon: Icon }) => (
         // крупные значки без подписей — подпись остаётся для экранного диктора
@@ -317,7 +324,7 @@ export function MobileNav() {
           onClick={() => open(id)}
           aria-label={t(label)}
           // выбранная вкладка — просто ярче, остальные приглушены
-          className={cx('flex flex-1 items-center justify-center rounded-2xl py-2.5 transition-colors', active(id) ? 'text-fg' : 'text-muted/50')}
+          className={cx('flex flex-1 items-center justify-center rounded-2xl py-2.5 transition-colors', active(id) ? 'text-fg' : ui.liquidGlass ? 'text-muted' : 'text-muted/50')}
         >
           <Icon size={26} strokeWidth={active(id) ? 2 : 1.6} />
         </button>

@@ -14,6 +14,7 @@ const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number)
 const KEY_LEN = 32
 export const MIN_PASSWORD = 8
 /** Вход без дела дольше этого — истекает */
+export const WEB_IDLE_MS = 30 * 86400000
 export const TOKEN_IDLE_MS = 90 * 24 * 3600_000
 // логин — латиница, цифры, точка, подчёркивание, дефис; без учёта регистра
 // с буквы или цифры и на них же кончается: «.alex» стал бы скрытой папкой загрузок (скан её не видит), «abc.» и
@@ -46,7 +47,9 @@ export interface UserInfo {
 
 export const userInfo = (u: UserRow): UserInfo => ({ id: u.id, login: u.login, name: u.name, role: u.role })
 
+export type Client = 'web' | 'app' | 'key'
 export interface TokenInfo {
+  client?: Client
   id: string
   name: string
   createdAt: string
@@ -55,6 +58,7 @@ export interface TokenInfo {
 }
 
 interface TokenRow {
+  client: Client | null
   id: string
   name: string
   created_at: string
@@ -186,13 +190,20 @@ export class Auth {
     if (taken && taken.id !== exceptId) throw new HttpError(409, 'login_taken', 'Такой логин уже занят')
   }
 
-  private issue(userId: string, name: string): { id: string; token: string } {
+  // Старые входы без типа уточняются при первом обращении клиента. Уже известный тип не меняется.
+  identify(id: string | undefined, userId: string, client: Client, name?: string) {
+    if (!id || id === LEGACY_TOKEN_ID) return
+    this.db.prepare('UPDATE tokens SET client = ?, name = COALESCE(?, name) WHERE id = ? AND user_id = ? AND client IS NULL')
+      .run(client, name || null, id, userId)
+  }
+
+  private issue(userId: string, name: string, client?: Client): { id: string; token: string } {
     const id = randomUUID()
     const token = randomBytes(24).toString('hex')
     const ts = now()
     this.db
-      .prepare('INSERT INTO tokens (id, hash, name, created_at, last_used_at, user_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, sha(token), name, ts, ts, userId)
+      .prepare('INSERT INTO tokens (id, hash, name, created_at, last_used_at, user_id, client) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, sha(token), name, ts, ts, userId, client ?? null)
     this.db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(ts, userId)
     return { id, token }
   }
@@ -201,7 +212,7 @@ export class Auth {
    * Первый запуск: создать владельца. Кто первым открыл сервер, тот и владелец.
    * adopt — отдать ему то, что появилось до него (папка с музыкой из MUSIC_DIR)
    */
-  async setup(login: string, password: string, name: string, tokenName: string, adopt: (ownerId: string) => void): Promise<{ token: string; user: UserRow }> {
+  async setup(login: string, password: string, name: string, tokenName: string, adopt: (ownerId: string) => void, client?: Client): Promise<{ token: string; user: UserRow }> {
     if (this.ready) throw new HttpError(409, 'conflict', 'Сервер уже настроен — войдите')
     const l = this.validateLogin(login)
     this.validate(password)
@@ -217,11 +228,11 @@ export class Auth {
       adopt(u.id)
       return u
     })
-    return { token: this.issue(user.id, tokenName).token, user: this.user(user.id)! }
+    return { token: this.issue(user.id, tokenName, client).token, user: this.user(user.id)! }
   }
 
   /** Владелец после обновления: нынешний пароль + новый логин */
-  async claim(login: string, password: string, tokenName: string): Promise<{ token: string; user: UserRow }> {
+  async claim(login: string, password: string, tokenName: string, client?: Client): Promise<{ token: string; user: UserRow }> {
     if (!this.ready) throw new HttpError(409, 'setup_required', 'Сначала создайте владельца')
     const owner = this.owner()!
     if (owner.login) throw new HttpError(409, 'conflict', 'Логин уже задан — войдите')
@@ -232,14 +243,14 @@ export class Auth {
     }
     this.checkFree(l, owner.id)
     this.db.prepare('UPDATE users SET login = ? WHERE id = ?').run(l, owner.id)
-    return { token: this.issue(owner.id, tokenName).token, user: this.user(owner.id)! }
+    return { token: this.issue(owner.id, tokenName, client).token, user: this.user(owner.id)! }
   }
 
   /**
    * Вход по логину и паролю. Без логина (старые приложения слали только пароль) — это вход владельца
    */
   // second — второй шаг входа (код из приложения-аутентификатора): после пароля, до выдачи ключа; бросает ошибку
-  async login(login: string | undefined, password: string, tokenName: string, second?: (u: UserRow) => void): Promise<{ token: string; user: UserRow }> {
+  async login(login: string | undefined, password: string, tokenName: string, second?: (u: UserRow) => void, client?: Client): Promise<{ token: string; user: UserRow }> {
     if (!this.ready) throw new HttpError(409, 'setup_required', 'Сначала создайте владельца')
     const u = login?.trim() ? this.byLogin(login.trim()) : this.owner()
     if (!u || !(await this.check(u, password))) {
@@ -247,11 +258,11 @@ export class Auth {
       throw new HttpError(401, 'unauthorized', 'Неверный логин или пароль')
     }
     second?.(u)
-    return { token: this.issue(u.id, tokenName).token, user: u }
+    return { token: this.issue(u.id, tokenName, client).token, user: u }
   }
 
   /** Регистрация нового пользователя. loginFree — нет ли на диске чужой папки с таким именем в папке загрузок */
-  async register(login: string, password: string, name: string, tokenName: string, loginFree: (login: string) => boolean): Promise<{ token: string; user: UserRow }> {
+  async register(login: string, password: string, name: string, tokenName: string, loginFree: (login: string) => boolean, client?: Client): Promise<{ token: string; user: UserRow }> {
     if (!this.ready) throw new HttpError(409, 'setup_required', 'Сначала создайте владельца')
     if (!this.registration) throw new HttpError(403, 'registration_closed', 'Регистрация на этом сервере выключена')
     const l = this.validateLogin(login)
@@ -262,7 +273,7 @@ export class Auth {
       if (!loginFree(l)) throw new HttpError(409, 'login_taken', 'Такой логин уже занят')
       return this.insertUser(l, hash, name, 'user')
     })
-    return { token: this.issue(user.id, tokenName).token, user }
+    return { token: this.issue(user.id, tokenName, client).token, user }
   }
 
   // keepTokenId — вход, с которого меняют пароль: он остаётся, все остальные входы сбрасываются
@@ -320,12 +331,11 @@ export class Auth {
       const o = this.owner()
       return o ? { tokenId: LEGACY_TOKEN_ID, userId: o.id } : undefined
     }
-    const r = this.db.prepare('SELECT id, last_used_at, user_id FROM tokens WHERE hash = ?').get(sha(token)) as
-      | { id: string; last_used_at: string; user_id: string | null }
+    const r = this.db.prepare('SELECT id, last_used_at, user_id, client FROM tokens WHERE hash = ?').get(sha(token)) as
+      | { id: string; last_used_at: string; user_id: string | null; client: Client | null }
       | undefined
     if (!r?.user_id) return undefined
-    // вход, которым не пользовались 90 дней, истекает (потерянный телефон, забытый браузер)
-    if (Date.now() - Date.parse(r.last_used_at) > TOKEN_IDLE_MS) {
+    if (Date.now() - Date.parse(r.last_used_at) > (r.client === 'web' ? WEB_IDLE_MS : TOKEN_IDLE_MS)) {
       this.db.prepare('DELETE FROM tokens WHERE id = ?').run(r.id)
       return undefined
     }
@@ -345,13 +355,15 @@ export class Auth {
   }
 
   list(userId: string, currentId?: string): TokenInfo[] {
-    const rows = this.db.prepare('SELECT id, name, created_at, last_used_at FROM tokens WHERE user_id = ? ORDER BY created_at, id').all(userId) as unknown as TokenRow[]
-    return rows.map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at, lastUsedAt: r.last_used_at, current: r.id === currentId }))
+    this.db.prepare("DELETE FROM tokens WHERE client = 'web' AND user_id = ? AND last_used_at < ?")
+      .run(userId, new Date(Date.now() - WEB_IDLE_MS).toISOString())
+    const rows = this.db.prepare('SELECT id, name, created_at, last_used_at, client FROM tokens WHERE user_id = ? ORDER BY created_at, id').all(userId) as unknown as TokenRow[]
+    return rows.map((r) => ({ id: r.id, name: r.name, ...(r.client ? { client: r.client } : {}), createdAt: r.created_at, lastUsedAt: r.last_used_at, current: r.id === currentId }))
   }
 
   /** Токен для устройства: показывается один раз, дальше виден только в списке по имени */
-  create(userId: string, name: string): TokenInfo & { token: string } {
-    const { id, token } = this.issue(userId, name)
+  create(userId: string, name: string, client: Client = 'key'): TokenInfo & { token: string } {
+    const { id, token } = this.issue(userId, name, client)
     return { ...this.list(userId, id).find((t) => t.id === id)!, token }
   }
 

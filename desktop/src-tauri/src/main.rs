@@ -6,7 +6,9 @@
 // номер и имя устройства, запасная копия настроек, значок в трее (закрыл окно — музыка играет дальше).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod export;
 mod fs;
+mod mesh;
 mod net;
 
 use std::collections::BTreeMap;
@@ -123,6 +125,7 @@ fn main() {
         // второй запуск — открываем уже работающий: два MUSICH с одним журналом перепутали бы события
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .manage(mesh::Listener::default())
         .setup(|app| {
             let path = app.path();
             let external = path.app_local_data_dir()?;
@@ -187,6 +190,8 @@ fn main() {
             fs::fs_stat,
             fs::fs_uri,
             fs::fs_download,
+            export::download_export,
+            export::cancel_export,
             fs::allow_dir,
             fs::store_shared,
             fs::store_pick,
@@ -196,6 +201,9 @@ fn main() {
             fs::store_stat,
             fs::store_list,
             net::discover,
+            mesh::mesh_listen,
+            mesh::mesh_reply,
+            mesh::mesh_stop,
         ])
         .run(tauri::generate_context!())
         .expect("MUSICH не запустился");

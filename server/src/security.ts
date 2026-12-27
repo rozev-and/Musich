@@ -16,7 +16,7 @@ import { getSetting, getUserSetting, setSetting, setUserSetting, type Db } from 
 export const MEDIA_TTL_MS = 14 * 24 * 3600_000
 
 const b64 = (b: Buffer) => b.toString('base64url')
-function serverSecret(db: Db): Buffer {
+export function serverSecret(db: Db): Buffer {
   let s = getSetting(db, 'mediaSecret')
   if (!s) {
     s = randomBytes(32).toString('hex')
@@ -27,21 +27,25 @@ function serverSecret(db: Db): Buffer {
 export const authEpoch = (db: Db, uid: string) => Number(getUserSetting(db, uid, 'authEpoch') ?? 0)
 export const bumpEpoch = (db: Db, uid: string) => setUserSetting(db, uid, 'authEpoch', String(authEpoch(db, uid) + 1))
 
-const sign = (db: Db, uid: string, exp: number) => b64(createHmac('sha256', serverSecret(db)).update(`${uid}|${exp}|${authEpoch(db, uid)}`).digest())
+const sign = (db: Db, uid: string, exp: number, session = '') => b64(createHmac('sha256', serverSecret(db)).update(`${uid}|${exp}|${authEpoch(db, uid)}${session ? "|" + session : ""}`).digest())
 
-export function mediaKey(db: Db, uid: string, now = Date.now()) {
+export function mediaKey(db: Db, uid: string, now = Date.now(), token?:string) {
+  const session = token && db.prepare('SELECT 1 FROM tokens WHERE id=? AND user_id=?').get(token,uid) ? token : ''
   const exp = now + MEDIA_TTL_MS
-  return { key: `${b64(Buffer.from(uid))}.${exp.toString(36)}.${sign(db, uid, exp)}`, expiresAt: new Date(exp).toISOString() }
+  return { key: `${b64(Buffer.from(uid))}.${exp.toString(36)}.${sign(db, uid, exp, session)}${session ? "." + session : ""}`, expiresAt: new Date(exp).toISOString() }
 }
 
 /** Медиа-ключ → чей он; undefined — подделан, просрочен или отозван */
 export function verifyMediaKey(db: Db, key: string, now = Date.now()): string | undefined {
-  const [u, e, sig] = key.split('.')
+  const [u, e, sig, session = '', ...extra] = key.split('.')
+  if (extra.length) return undefined
   if (!u || !e || !sig) return undefined
   const uid = Buffer.from(u, 'base64url').toString()
   const exp = parseInt(e, 36)
   if (!Number.isFinite(exp) || exp < now) return undefined
-  const want = Buffer.from(sign(db, uid, exp))
+  if (session && !db.prepare('SELECT 1 FROM tokens WHERE id=? AND user_id=?').get(session,uid)) return undefined
+  if (!session && exp - MEDIA_TTL_MS <= Number(getUserSetting(db,uid,'legacyMediaCutoff') ?? 0)) return undefined
+  const want = Buffer.from(sign(db, uid, exp, session))
   const got = Buffer.from(sig)
   return want.length === got.length && timingSafeEqual(want, got) ? uid : undefined
 }
@@ -53,6 +57,7 @@ export const MEDIA_ROUTES = [
   /^\/api\/covers\/[^/]+\/[^/]+$/,
   /^\/api\/playlists\/[^/]+\/cover$/,
   /^\/api\/sync\/file\/[^/]+$/,
+  /^\/api\/exports\/[0-9a-f-]{36}\/file$/,
   /^\/api\/export$/, // выгрузка музыки zip-ом (скачивание по ссылке)
 ]
 

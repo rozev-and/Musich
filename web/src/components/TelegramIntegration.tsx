@@ -4,7 +4,6 @@ import { t } from '../i18n'
 import { api } from '../lib/api'
 import { usePick } from '../store'
 import { PlayerIcon } from './BrandIcons'
-import { IntRow } from './Integrations'
 import { Modal } from './Dialogs'
 import { cx, IconBtn } from './ui'
 
@@ -27,11 +26,17 @@ const pill = 'rounded-full px-3 py-1.5 text-xs transition-opacity disabled:opaci
 const input = 'w-full rounded-2xl bg-card-3 px-3.5 py-2.5 text-sm outline-none placeholder:text-muted focus:ring-1 focus:ring-fg'
 
 /** Плитка Telegram — рядом с плитками плееров */
-export function TelegramTile() {
+export function useTelegramIntegration() {
   const { toast } = usePick('toast')
   const [st, setSt] = useState<TelegramStatus | null>(null)
   const [open, setOpen] = useState(false)
-  const load = useCallback(() => api<TelegramStatus>('/integrations/telegram').then(setSt, () => {}), [])
+  const [unavailable, setUnavailable] = useState(false)
+  const load = useCallback(async () => {
+    try {
+      setSt(await api<TelegramStatus>('/integrations/telegram'))
+      setUnavailable(false)
+    } catch { setUnavailable(true) }
+  }, [])
   useEffect(() => {
     void load()
   }, [load])
@@ -60,21 +65,26 @@ export function TelegramTile() {
     }
   }
   const disconnect = async () => {
-    await api('/integrations/telegram', { method: 'DELETE' }).catch(() => {})
-    void load()
+    try {
+      await api('/integrations/telegram', { method: 'DELETE' })
+      await load()
+    } catch (e) { toast((e as Error).message, 'error') }
   }
 
   const r = st?.running
-  return (
-    <>
-      <IntRow
-        icon={<PlayerIcon id="telegram" size={36} />}
-        title="Telegram"
-        connected={!!st?.connected}
-        hint={st?.connected ? [st.account, r ? t('tg.running', { done: r.done, total: r.total || '…' }) : t('tg.imported', { n: st.imported })].join(' · ') : t('tg.hint')}
-        error={st?.error}
-        onConnect={() => setOpen(true)}
-      >
+  return {
+    id: 'telegram' as const,
+    title: 'Telegram',
+    connected: !!st?.connected,
+    loading: !st && !unavailable,
+    unavailable,
+    retry: load,
+    hint: st?.connected ? (r ? t('tg.running', { done: r.done, total: r.total || '…' }) : t('tg.imported', { n: st.imported })) : undefined,
+    account: st?.account,
+    error: st?.error,
+    connect: () => setOpen(true),
+    actions: (
+      <>
         <button onClick={() => void pull()} disabled={!!r} className={cx(pill, 'flex flex-1 items-center justify-center gap-1.5 bg-sel px-3 text-on-sel')}>
           {r ? <RefreshCw size={12} className="animate-spin" /> : <Download size={12} />}
           {t('tg.import')}
@@ -82,8 +92,9 @@ export function TelegramTile() {
         <IconBtn title={t('int.disconnect')} onClick={() => void disconnect()} className="h-8 w-8 text-muted hover:text-red">
           <Unlink size={14} />
         </IconBtn>
-      </IntRow>
-      {open && st && (
+      </>
+    ),
+    dialog: open && st && (
         <TelegramDialog
           configured={st.configured}
           onClose={() => setOpen(false)}
@@ -93,9 +104,8 @@ export function TelegramTile() {
             void load()
           }}
         />
-      )}
-    </>
-  )
+    ),
+  }
 }
 
 function Step({ n, children }: { n: number; children: ReactNode }) {

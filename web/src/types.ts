@@ -10,8 +10,12 @@ export interface Track {
   title: string
   artist: string
   album: string
+  genre?: string
+  genreEdited?: boolean
+  lyrics?: string
   year?: number
   trackNo?: number // номер трека из тегов («№» в проводнике)
+  libraryOrder?: number // место в библиотеке MUSICH
   duration: number // секунды
   gain?: number // ReplayGain из тегов (дБ) — выравнивание громкости
   albumGain?: number
@@ -25,6 +29,7 @@ export interface Track {
   from?: string  // кто прислал трек на сервер: устройство или вход из браузера
   file?: string  // исходное имя файла
   edited?: boolean // название/исполнитель/альбом/год исправлены только в MUSICH, в файле — по-старому
+  mediaHash?: string
   hash?: string // отпечаток файла: другой — значит, файл прошили и его надо брать заново
   autoGain?: number // громкость, которую измерил сам MUSICH (у трека нет ReplayGain)
   fileChanged?: boolean // файл прошит: уже не тот, с которым трек пришёл
@@ -69,7 +74,7 @@ export interface Playlist {
   smart?: boolean // умный: собирается сам по правилу (новое, любимое за год, давно не слушал) — без правки и удаления треков
 }
 
-export type View = 'home' | 'library' | 'albums' | 'artists' | 'history' | 'playlist' | 'remote' | 'sync' | 'integrations' | 'settings' | 'account'
+export type View = 'home' | 'library' | 'albums' | 'artists' | 'history' | 'top' | 'siteStats' | 'playlist' | 'remote' | 'sync' | 'integrations' | 'settings' | 'account'
 
 export interface Account {
   login?: string // логин входа: только читается, у владельца после обновления может ещё не быть
@@ -82,7 +87,7 @@ export type AlbumsTab = 'albums' | 'mine' | 'remote'
 
 export type PlaylistEditor = { mode: 'create'; addIds: string[]; name?: string } | { mode: 'edit'; id: string } | null
 
-export type Filter = 'all' | 'liked' | 'device' | 'cloud' | 'syncing'
+export type Filter = 'all' | 'device'
 
 // Порядок треков в библиотеке: по какому полю и в какую сторону
 export type SortKey = 'number' | 'added' | 'title' | 'artist' | 'album' | 'duration' | 'size'

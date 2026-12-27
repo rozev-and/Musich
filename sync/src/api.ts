@@ -24,6 +24,7 @@ export interface Track {
   likedAt?: string
   addedAt: string
   status: TrackStatus
+  unlinked?: boolean
   seq: number
 }
 

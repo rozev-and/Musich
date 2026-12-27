@@ -1,5 +1,4 @@
 // Сгенерировано из src/lib/device.ts (scripts/device-api.mjs) — не править руками.
-// Мобильная часть MUSICH: только описание, сама реализация — в закрытом коде приложения для Android.
 import type { Changes, ServerTrack } from './api';
 export declare const savedServer: () => string;
 export declare const saveServer: (url: string | null) => void;
@@ -27,6 +26,7 @@ export interface LocalFile {
     size: number;
 }
 export declare const localFiles: () => Record<string, LocalFile>;
+export declare function hasPhysicalCopy(id: string): Promise<boolean>;
 export declare const isLocal: (id: string) => boolean;
 export declare const localHash: (id: string) => string;
 export declare const excluded: () => Set<string>;
@@ -41,8 +41,17 @@ export declare function shareTrack(id: string, fileName: string, text: string, r
 export declare const hasImage: (key: string) => boolean;
 export declare const localImage: (key: string) => string | undefined;
 export declare function cacheImage(key: string, url: string): Promise<void>;
+export declare function saveMeshCover(hash: string, data: Blob): Promise<string>;
+export declare function meshOffset(hash: string): Promise<number>;
+export declare function appendMesh(hash: string, bytes: string, offset: number): Promise<void>;
+export declare function meshPart(hash: string): Promise<Blob>;
+export declare function discardMesh(hash: string): Promise<void>;
+export declare function finishMesh(hash: string, t: ServerTrack): Promise<void>;
 export declare function fetchTrackCover(id: string, url: string): Promise<boolean>;
-export declare function verifyLocal(): Promise<{
+export declare function inspectLocal(id: string): Promise<'missing' | 'size' | 'ok' | 'unknown'>;
+export declare function verifyLocal(scope?: 'shared' | {
+    track: string;
+}): Promise<{
     checked: number;
     broken: number;
 }>;
@@ -123,7 +132,8 @@ export declare const requestRead: () => Promise<{
 }>;
 export declare const misplaced: () => number;
 export declare function importKept(withServer: boolean): Promise<number>;
-export declare function relocate(busy: (id: string) => boolean, onProgress?: (done: number, total: number) => void): Promise<number>;
+export declare const transferPaused: () => boolean;
+export declare function relocate(busy: (id: string) => boolean, onProgress?: (done: number, total: number) => void, cancelled?: () => boolean): Promise<number>;
 export declare const queuedPlays: () => {
     trackId: string;
     at: string;

@@ -9,6 +9,7 @@ export interface Config {
   token?: string     // устаревший MUSICH_TOKEN: если задан, тоже пускает (для уже настроенных клиентов)
   scanOnStart: boolean
   maxUploadBytes: number
+  meshPeersFile?: string
 }
 
 function bool(v: string | undefined, def: boolean): boolean {
@@ -30,5 +31,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     token: env.MUSICH_TOKEN || undefined,
     scanOnStart: bool(env.SCAN_ON_START, true),
     maxUploadBytes: Number(env.MAX_UPLOAD_MB || 2048) * 1024 * 1024,
+    meshPeersFile: env.MUSICH_MESH_PEERS_FILE || undefined,
   }
 }

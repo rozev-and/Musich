@@ -2,6 +2,7 @@
 // поэтому адрес относительный; в dev vite проксирует /api на локальный сервер.
 
 import { t } from '../i18n'
+import { isHost, isDesktop } from '../mode'
 
 export interface AuthStatus {
   setupDone: boolean
@@ -54,6 +55,7 @@ export interface DirListing {
 }
 
 export interface TokenInfo {
+  client?: 'web' | 'app' | 'key'
   id: string
   name: string
   createdAt: string
@@ -64,12 +66,16 @@ export interface TokenInfo {
 // ---- форматы библиотеки (docs/API.md) ----
 
 export interface ServerTrack {
+  genre?: string
+  genreEdited?: boolean
+  lyrics?: string
   id: string
   title: string
   artist: string
   album: string
   year?: number
   trackNo?: number
+  libraryOrder?: number
   duration: number
   gain?: number // ReplayGain трека из тегов, дБ
   albumGain?: number
@@ -85,8 +91,11 @@ export interface ServerTrack {
   seq: number
   source?: string
   replacedBy?: string // у надгробия: новый id того же трека после переписывания тегов на сервере
+  unlinked?: boolean
+  trashedAt?: string
   edited?: boolean // исправлен только в MUSICH, файл прежний
   hash?: string // нынешний отпечаток файла: меняется при прошивке тегов, id — нет
+  mediaHash?: string // версия звука и обложки: правка одних тегов (номер, название) её не меняет — скачанное не перекачиваем
   autoGain?: number // громкость, измеренная клиентом (дБ), — для «выравнивать автоматически»
   fileChanged?: boolean // файл прошит — уже не тот, с которым трек пришёл
   fileChanges?: ('tags' | 'number' | 'cover')[] // что именно поменяли в файле
@@ -112,6 +121,9 @@ export interface ServerPlaylist {
 }
 
 export interface Changes {
+  reviews?: Record<string, unknown>
+  mesh?: { node: string; user: string; hlc: string | null; vector: Record<string, number>; version?: number; salted?: boolean; trackDetails?: boolean; trashIds?: string[]
+    sources?: Record<string, number>; trashDays?: number; origin?: number; relay?: import('./node/mesh').Relay[]; tail?: import('./node/journal').JournalEvent[] }
   cursor: number
   tracks: ServerTrack[]
   playlists: ServerPlaylist[]
@@ -185,6 +197,8 @@ export const DEFAULT_SERVER_PREFS: ServerPrefs = {
 
 /** Трек в корзине сервера: файл ещё на диске, до expiresAt его можно вернуть */
 export interface TrashItem {
+  localMesh?: boolean
+  pendingDelete?: boolean
   id: string
   title: string
   artist: string
@@ -249,7 +263,10 @@ export interface Profile {
   avatar?: string
 }
 
+export interface DeletedUpload { id: string; title: string; canRestore: boolean }
+
 export class ApiError extends Error {
+  deleted?: DeletedUpload
   status: number
   code: string
   constructor(status: number, code: string, message: string) {
@@ -264,8 +281,11 @@ const TOKEN_KEY = 'musich-token'
 // Где сервер. Веб-морду отдаёт сам сервер — адрес пустой, запросы идут туда же, откуда страница.
 // Приложение на телефоне открыто со своего адреса и ходит к серверу по сети: адрес задаёт человек при первом запуске
 let base = ''
+let session = 0
 export const setApiBase = (url: string) => {
-  base = url.trim().replace(/\/+$/, '')
+  const next = url.trim().replace(/\/+$/, '')
+  if (base !== next) session++
+  base = next
 }
 export const getApiBase = () => base
 
@@ -278,6 +298,7 @@ export const setDeviceId = (id: string | null) => {
 // (только чтение: любой не-GET с ним — 403)
 let viewAs: string | null = null
 export const setViewAs = (userId: string | null) => {
+  if (viewAs !== userId) session++
   viewAs = userId
 }
 export const getViewAs = () => viewAs
@@ -302,7 +323,9 @@ export function getToken(): string | null {
 }
 
 export function setToken(token: string | null) {
+  if (token !== getToken() || !token) session++
   try {
+    if (token !== getToken()) localStorage.removeItem('musich-mesh-routes')
     if (token) localStorage.setItem(TOKEN_KEY, token)
     else localStorage.removeItem(TOKEN_KEY)
   } catch {
@@ -335,7 +358,7 @@ export function setMediaKey(v: { key: string; expiresAt: string } | null) {
   }
 }
 /** Медиа-ключ свежий (моложе суток) — новый не нужен */
-export const mediaKeyFresh = () => !!mk && Date.now() - mk.at < 24 * 3600_000
+export const mediaKeyFresh = () => !!mk && mk.key.split('.').length === 4 && Date.now() - mk.at < 24 * 3600_000
 
 // Токен отозвали или он устарел: стор по этому сигналу показывает экран входа
 let onUnauthorized: (code: string) => void = () => {}
@@ -354,9 +377,11 @@ export function mediaUrl(path: string, v?: number | string) {
 }
 
 // timeout — для долгих операций, где сервер переписывает много файлов (перенумерация, вшить обложку, переименовать артиста)
-export async function api<T = void>(path: string, opts: { method?: string; body?: unknown; blob?: Blob; timeout?: number } = {}): Promise<T> {
+export async function api<T = void>(path: string, opts: { method?: string; body?: unknown; blob?: Blob; timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
+  const started = session
+  const timeout = AbortSignal.timeout(opts.timeout ?? (opts.blob ? 120_000 : 90_000))
   const res = await fetch(`${base}/api${path}`, {
-    signal: AbortSignal.timeout(opts.timeout ?? (opts.blob ? 120_000 : 90_000)),
+    signal: opts.signal && AbortSignal.any ? AbortSignal.any([opts.signal, timeout]) : timeout,
     method: opts.method ?? 'GET',
     headers: {
       ...authHeaders(!ownPath(path)),
@@ -365,8 +390,8 @@ export async function api<T = void>(path: string, opts: { method?: string; body?
     },
     body: opts.blob ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
   })
-  if (res.status === 204) return undefined as T
-  const data = await res.json().catch(() => null)
+  const data = res.status === 204 ? undefined : await res.json().catch(() => null)
+  if (started !== session) throw new DOMException('Session changed', 'AbortError')
   if (!res.ok) {
     const err = new ApiError(res.status, data?.error ?? 'error', data?.message ?? res.statusText)
     // на входе 401 — это просто неверный пароль, а не повод выкидывать на экран входа
@@ -374,6 +399,14 @@ export async function api<T = void>(path: string, opts: { method?: string; body?
     throw err
   }
   return data as T
+}
+
+// Перенаправление на форму входа или ответ веб-страницы не подтверждают наличие аудио.
+export async function serverHasCopy(hash: string, size: number) {
+  if (!/^[0-9a-f]{16}$/.test(hash) || size <= 0) return false
+  const r = await fetch(base + '/api/sync/file/' + hash, { method: 'HEAD', headers: authHeaders(false),
+    redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000) })
+  return r.status === 200 && r.headers.get('etag') === '"' + hash + '"' && Number(r.headers.get('content-length')) === size
 }
 
 /** Адрес для скачивания файлом: ссылка в браузере не шлёт заголовок — в адресе медиа-ключ ?mk= */
@@ -411,6 +444,12 @@ export async function fetchDownload(path: string, params: Record<string, string>
 /** Отправить файл бэкапа — сервер проверит его и перезапустится уже с ним */
 /** Бэкап: POST (пароль — в теле, не в адресе); с паролем файл зашифрован (.musich) */
 export async function downloadBackup(password?: string) {
+  if (!isHost && !isDesktop) {
+    const { registerPlugin } = await import('@capacitor/core')
+    const plugin = registerPlugin<{backup(opts: Record<string,string>): Promise<void>}>('MusicExport')
+    return plugin.backup({url:base+'/api/backup',token:getToken() ?? '', body: JSON.stringify({password}),
+      name:'musich-backup-'+new Date().toISOString().slice(0,10)+(password?.trim() ? '.musich' : '.db')})
+  }
   const res = await fetch(`${base}/api/backup`, {
     method: 'POST',
     headers: { ...authHeaders(), 'Content-Type': 'application/json' },
@@ -441,15 +480,16 @@ export async function uploadBackup(file: File, password?: string): Promise<void>
 export const uploadCreated = new WeakSet<object>()
 
 /** Загрузка файла трека с прогрессом (fetch прогресс отправки не умеет) */
-export function uploadTrack(file: File, onProgress: (p: number) => void): Promise<ServerTrack> {
+export function uploadTrack(file: File, onProgress: (p: number) => void, intent?: { fresh?: string }): Promise<ServerTrack> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', `${base}/api/tracks`)
+    const query = intent ? '?manual=1' + (intent.fresh ? '&fresh=' + encodeURIComponent(intent.fresh) : '') : ''
+    xhr.open('POST', base + '/api/tracks' + query)
     xhr.timeout = 15 * 60_000 // большой файл по медленной сети — долго, но не вечно
     for (const [k, v] of Object.entries(authHeaders())) xhr.setRequestHeader(k, v)
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress((e.loaded / e.total) * 100)
     xhr.onload = () => {
-      let data: { error?: string; message?: string } | null = null
+      let data: { error?: string; message?: string; deleted?: DeletedUpload } | null = null
       try {
         data = JSON.parse(xhr.responseText)
       } catch {
@@ -460,9 +500,11 @@ export function uploadTrack(file: File, onProgress: (p: number) => void): Promis
         return resolve(data as unknown as ServerTrack)
       }
       if (xhr.status === 401) onUnauthorized(data?.error ?? 'unauthorized')
-      reject(new ApiError(xhr.status, data?.error ?? 'error', data?.message ?? xhr.statusText))
+      const err = new ApiError(xhr.status, data?.error ?? 'error', data?.message ?? xhr.statusText)
+      if (xhr.status === 409 && data?.deleted && /^[a-f0-9]{16}$/.test(data.deleted.id)) err.deleted = data.deleted
+      reject(err)
     }
-    xhr.onerror = () => reject(new Error('network'))
+    xhr.ontimeout = xhr.onabort = xhr.onerror = () => reject(new Error('network'))
     const form = new FormData()
     form.append('file', file, file.name)
     xhr.send(form)
@@ -479,4 +521,14 @@ export async function probe(): Promise<AuthStatus | null> {
   } catch {
     return null
   }
+}
+
+// Older servers have no batch inspection. HEAD checks the original without streaming audio.
+export async function probeTrackFile(id: string, size: number) {
+  const r = await fetch(base + '/api/tracks/' + encodeURIComponent(id) + '/file', {
+    method: 'HEAD', headers: authHeaders(false), redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
+  })
+  if (r.status === 404) return 'missing' as const
+  if (r.status !== 200 || !r.headers.has('content-length') || !r.headers.get('content-type')?.startsWith('audio/')) return 'unknown' as const
+  return Number(r.headers.get('content-length')) === size ? 'ok' as const : 'size' as const
 }

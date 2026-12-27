@@ -7,9 +7,7 @@ export function IntegrationsPage() {
   return (
     <div>
       <PageTitle>{t('nav.integrations')}</PageTitle>
-      <div className="max-w-3xl">
-        <Integrations section={(_title, children) => <section className="widget flex flex-col gap-3 p-5">{children}</section>} />
-      </div>
+      <Integrations />
     </div>
   )
 }

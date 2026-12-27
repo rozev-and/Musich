@@ -1,29 +1,28 @@
-import { Dices, Disc3, Heart, History, Laptop, MicVocal, Monitor, Moon, Pause, Play, RefreshCw, Server as ServerIcon, Smartphone, Volume2, VolumeX } from 'lucide-react'
+import { ChevronRight, Dices, Disc3, Heart, History, Laptop, UserRound, Monitor, Moon, Pause, Play, RefreshCw, Server as ServerIcon, Smartphone, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useState, useRef } from 'react'
 import { artistsOf, groupByArtist } from '../lib/artists'
 import { trackCover } from '../lib/covers'
 import { fmtSize, t as tx, tn } from '../i18n'
-import { fmtTime, isOnDevice } from '../lib/format'
+import { fmtTime, isOnDevice, librarySummary } from '../lib/format'
 import { isHost } from '../mode'
 import { LIKED_ID, usePick, useStore } from '../store'
 import { Cover, cx, DotLine, DotNum } from '../components/ui'
 import { ScanBanner } from '../components/ScanBanner'
 import { AppFooter } from '../components/AppFooter'
 import { UpdateBanner } from '../components/UpdateBanner'
+import { Modal } from '../components/Dialogs'
 
 const MB = 1024 * 1024
 
 // «Сейчас играет» тут нет: плеер и так всегда внизу экрана.
 // Ширины подобраны так, чтобы ряды закрывались без дыр и на 4, и на 6 колонках
 export function Home() {
-  // телефон: только нужное — библиотека и синхронизация сверху, плитки разделов, место, устройства, любимые артисты
   if (!isHost)
     return (
-      <div className="grid grid-cols-2 gap-3">
+      <div className="home-grid grid grid-cols-2 gap-3">
         <UpdateBanner closable className="col-span-2" />
         <ScanBanner className="col-span-2" />
-        <Counter />
-        <SyncWidget />
+        <LibraryWidgets />
         <Sections />
         <Storage />
         <TopArtists />
@@ -31,13 +30,13 @@ export function Home() {
       </div>
     )
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 2xl:grid-cols-6">
+    <div className="home-grid grid grid-cols-2 gap-3 lg:grid-cols-4 2xl:grid-cols-6">
       <UpdateBanner closable className="col-span-2 lg:col-span-4 2xl:col-span-6" />
       <ScanBanner className="col-span-2 lg:col-span-4 2xl:col-span-6" />
       <Clock />
       <Counter />
-      {isHost ? <ServerWidget /> : <SyncWidget />}
-      {isHost ? <DiskWidget /> : <Storage />}
+      <ServerWidget />
+      <DiskWidget />
       <Devices />
       <Liked />
       <Random />
@@ -52,19 +51,19 @@ export function Home() {
 
 /** Телефон: Альбомы, Артисты и История — плитками на Главной (в нижнем меню их нет) */
 function Sections() {
-  const { tracks, setView } = usePick('tracks', 'setView')
+  const { tracks, setView, setAlbumsTab } = usePick('tracks', 'setView', 'setAlbumsTab')
   const albums = new Set(tracks.map((t) => t.album)).size
   const artists = groupByArtist(tracks).length
   const tiles = [
     { id: 'albums' as const, label: tx('nav.albums'), icon: Disc3, n: albums },
-    { id: 'artists' as const, label: tx('nav.artists'), icon: MicVocal, n: artists },
+    { id: 'artists' as const, label: tx('nav.artists'), icon: UserRound, n: artists },
     { id: 'history' as const, label: tx('nav.history'), icon: History, n: undefined },
   ]
   return (
     <div className="col-span-2 grid grid-cols-3 gap-3">
       {tiles.map(({ id, label, icon: Icon, n }) => (
         // сверху значок и число справа, снизу название — у всех плиток на одной высоте
-        <button key={id} onClick={() => setView(id)} className="widget flex flex-col gap-4 p-4 text-start active:scale-[.98]">
+        <button key={id} onClick={() => { if (id === 'albums') setAlbumsTab('albums'); setView(id) }} className="widget flex flex-col gap-4 p-4 text-start active:scale-[.98]">
           <span className="flex items-start justify-between gap-2">
             <Icon size={28} strokeWidth={1.5} className="text-muted" />
             {n !== undefined && <span className="font-mono text-[11px] leading-none text-muted">{n}</span>}
@@ -220,7 +219,7 @@ function VolumeWidget() {
       </Head>
       <div className="mt-auto flex items-baseline gap-1">
         <DotNum className="text-5xl">{volume}</DotNum>
-        <span className="font-dot text-lg font-black text-muted">%</span>
+        <span className="font-number text-lg font-black text-muted">%</span>
       </div>
       <div
         ref={bar}
@@ -291,7 +290,7 @@ function SleepWidget() {
               <button
                 key={m}
                 onClick={() => setSleep(m)}
-                className="font-dot flex-1 rounded-full bg-card-3 py-1.5 text-center text-sm font-black transition-colors hover:bg-sel hover:text-on-sel"
+                className="font-number flex-1 rounded-full bg-card-3 py-1.5 text-center text-sm font-black transition-colors hover:bg-sel hover:text-on-sel"
               >
                 {m}
               </button>
@@ -351,7 +350,7 @@ function DiskWidget() {
 function Head({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between">
-      <span className="label text-muted">{children}</span>
+      <span className="label block-title text-muted">{children}</span>
       {right}
     </div>
   )
@@ -375,52 +374,44 @@ function Counter() {
   )
 }
 
-/**
- * Телефон: связь с сервером на Главной — честно. «OK» только когда синхронизация уже прошла до конца и ничего не ждёт;
- * рядом — сколько треков на телефоне из всей библиотеки (сразу после установки — 0, и это видно)
- */
-function SyncWidget() {
+function LibraryWidgets() {
   const tracks = useStore((s) => s.tracks)
   const { syncNow, setView, syncInfo, conn, standalone } = usePick('syncNow', 'setView', 'syncInfo', 'conn', 'standalone')
-  const active = tracks.filter((t) => t.status === 'uploading' || t.status === 'downloading')
-  const onPhone = tracks.filter((t) => isOnDevice(t.status)).length
+  const { count, libraryMb, localCount, localMb } = librarySummary(tracks)
   const waiting = syncInfo.up + syncInfo.down
-  const busy = active.length > 0 || syncInfo.running
-  // что показать крупно и что под ним
-  const big = standalone ? '—' : busy ? String(active.length || waiting) : waiting ? String(waiting) : syncInfo.at ? 'OK' : '—'
-  const line = standalone
-    ? tx('solo.noServer')
-    : conn !== 'online'
-      ? tx('dev.offlineBadge')
-      : syncInfo.paused
-        ? tx('sync.paused')
-        : busy
-          ? tn('home.inTransit', active.length || waiting)
-          : waiting
-            ? tx('sync.waiting')
-            : syncInfo.at
-              ? tx('home.allSynced')
-              : tx('home.notYet')
+  const busy = syncInfo.running || tracks.some((t) => t.status === 'uploading' || t.status === 'downloading')
+  const status = conn !== 'online' ? 'dev.offlineBadge'
+    : syncInfo.paused ? 'sync.paused'
+    : busy ? 'sync.busy'
+    : waiting ? 'sync.waiting'
+    : syncInfo.at ? 'home.allSynced' : 'home.notYet'
+  const syncLabel = [tx('home.syncNow'), tx(status)].join(' · ')
   return (
-    <section className="widget flex flex-col p-5">
-      <Head
-        right={
-          <button onClick={syncNow} title={tx('home.syncNow')} className="text-muted hover:text-fg">
-            <RefreshCw size={15} strokeWidth={1.6} className={cx(busy && 'animate-spin')} />
+    <>
+      <section className="relative min-w-0">
+        <LibraryCard title={tx('nav.server')} count={count} mb={libraryMb} onClick={() => setView('sync')} />
+        {!standalone && (
+          <button onClick={syncNow} aria-label={syncLabel} title={syncLabel}
+            className="absolute end-1 top-1 grid size-11 place-items-center text-muted hover:text-fg">
+            <RefreshCw size={15} strokeWidth={1.6} className={cx(status === 'sync.busy' && 'animate-spin', (syncInfo.paused || waiting > 0) && 'text-red')} />
           </button>
-        }
-      >
-        {tx('nav.server')}
-      </Head>
-      <button onClick={() => setView('sync')} className="mt-auto pt-3 text-start">
-        <div className="flex items-center gap-2">
-          {(busy || waiting > 0) && !standalone && <span className={cx('h-2 w-2 rounded-full bg-red', busy && 'blink')} />}
-          <DotNum className="text-4xl">{big}</DotNum>
-        </div>
-        <div className="mt-1 text-sm text-muted">{line}</div>
-        <div className="mt-0.5 font-mono text-[11px] text-muted">{tx('home.onPhoneOf', { n: onPhone, total: tracks.length })}</div>
-      </button>
-    </section>
+        )}
+      </section>
+      <LibraryCard title={tx('lib.local')} count={localCount} mb={localMb} onClick={() => setView('library', 'device')} />
+    </>
+  )
+}
+
+function LibraryCard({ title, count, mb, onClick }: { title: string; count: number; mb: number; onClick: () => void }) {
+  return (
+    <button onClick={onClick} className="widget flex h-full w-full min-w-0 flex-col items-start p-4 text-start sm:p-5">
+      <Head>{title}</Head>
+      <DotNum className="mt-3 text-[clamp(1.5rem,9vw,2.75rem)]">{count}</DotNum>
+      <div className="mt-2 flex flex-wrap items-baseline gap-x-2 text-sm text-muted">
+        <span>{tn('w.tracks', count)}</span>
+        <span className="font-mono text-[11px]">{fmtSize(mb)}</span>
+      </div>
+    </button>
   )
 }
 
@@ -454,30 +445,48 @@ function Storage() {
   )
 }
 
+const DEVICES_SHOWN = 4
+
 function Devices() {
   const icons = { desktop: Monitor, laptop: Laptop, phone: Smartphone }
   const all = useStore((s) => s.devices)
+  const [full, setFull] = useState(false)
   // сверху те, что на связи и появлялись недавно
   const devices = [...all].sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt)
+  // виджет не растёт вместе со списком: первые четыре, остальное — в окне
+  const rest = devices.length - DEVICES_SHOWN
+  const row = (d: (typeof devices)[number]) => {
+    const Icon = icons[d.kind]
+    return (
+      <div key={d.id} className="flex items-center gap-3">
+        <Icon size={16} strokeWidth={1.6} className="text-muted" />
+        <span className="flex-1 truncate text-sm">
+          {d.name}
+          {d.current && <span className="text-muted"> · {tx('home.thisShort')}</span>}
+        </span>
+        <span className={cx('h-1.5 w-1.5 rounded-full', d.online ? (isHost ? 'bg-green' : 'bg-fg') : 'bg-dot-off')} />
+      </div>
+    )
+  }
   return (
     <section className="widget col-span-2 flex flex-col gap-3 p-5 2xl:col-span-1">
       <Head>{tx('home.devices')}</Head>
       <div className="mt-auto flex flex-col gap-2.5">
         {devices.length === 0 && <p className="text-sm text-muted">{tx('server.noDevices')}</p>}
-        {devices.map((d) => {
-          const Icon = icons[d.kind]
-          return (
-            <div key={d.id} className="flex items-center gap-3">
-              <Icon size={16} strokeWidth={1.6} className="text-muted" />
-              <span className="flex-1 truncate text-sm">
-                {d.name}
-                {d.current && <span className="text-muted"> · {tx('home.thisShort')}</span>}
-              </span>
-              <span className={cx('h-1.5 w-1.5 rounded-full', d.online ? (isHost ? 'bg-green' : 'bg-fg') : 'bg-dot-off')} />
-            </div>
-          )
-        })}
+        {devices.slice(0, DEVICES_SHOWN).map(row)}
+        {rest > 0 && (
+          <button onClick={() => setFull(true)} className="flex items-center gap-1 text-start text-sm text-muted transition hover:text-fg">
+            {tx('common.more')} {rest}
+            <ChevronRight size={14} className="rtl:rotate-180" />
+          </button>
+        )}
       </div>
+      {full && (
+        <Modal onClose={() => setFull(false)}>
+          <h2 className="mb-4 text-lg font-semibold">{tx('home.devices')}</h2>
+          <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">{devices.map(row)}</div>
+        </Modal>
+      )}
     </section>
   )
 }

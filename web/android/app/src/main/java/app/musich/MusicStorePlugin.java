@@ -2,6 +2,13 @@ package app.musich;
 
 import android.Manifest;
 import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
@@ -127,46 +134,160 @@ public class MusicStorePlugin extends Plugin {
         call.resolve(r);
     }
 
-    /** Перенести файл: from — file:// или content://, target — app | shared | tree. Старый файл удаляется */
+    // Файловые операции в общей папке могут зависнуть внутри Android. Не занимаем
+    // поток Capacitor, который нужен также сети, настройкам и смене профиля.
+    private final ExecutorService transfers = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean transferring = new AtomicBoolean();
+    private final Handler timer = new Handler(Looper.getMainLooper());
+
+    @Override
+    protected void handleOnDestroy() {
+        transfers.shutdownNow();
+        super.handleOnDestroy();
+    }
+
     @PluginMethod
     public void move(PluginCall call) {
         String from = call.getString("from");
         String target = call.getString("target", "app");
         String name = call.getString("name");
-        if (from == null || name == null) {
+        if (from == null || name == null || name.isEmpty() || !new File(name).getName().equals(name)) {
             call.reject("Нужны from и name");
             return;
         }
-        Uri src = Uri.parse(from);
-        Uri dst = null;
-        try (InputStream in = open(src)) {
-            if ("tree".equals(target)) {
-                Uri tree = Uri.parse(call.getString("tree", ""));
-                Uri dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
-                Uri old = findChild(tree, name);
-                if (old != null) DocumentsContract.deleteDocument(getContext().getContentResolver(), old);
-                dst = DocumentsContract.createDocument(getContext().getContentResolver(), dir, mime(name), name);
-                if (dst == null) throw new IOException("Не удалось создать файл в папке");
-                try (OutputStream out = getContext().getContentResolver().openOutputStream(dst)) {
-                    copy(in, out);
-                }
-            } else {
-                File f = new File("shared".equals(target) ? sharedDir() : appDir(), name);
-                try (OutputStream out = new FileOutputStream(f)) {
-                    copy(in, out);
-                }
-                dst = Uri.fromFile(f);
-            }
-        } catch (Exception e) {
-            if (dst != null) remove(dst);
-            call.reject("Не удалось перенести: " + e.getMessage());
+        if (!transferring.compareAndSet(false, true)) {
+            call.reject("Перенос ещё не завершён", "STORAGE_BUSY");
             return;
         }
-        if (!src.equals(dst)) remove(src);
-        JSObject r = new JSObject();
-        r.put("uri", dst.toString());
-        r.put("size", size(dst));
-        call.resolve(r);
+        AtomicBoolean finished = new AtomicBoolean();
+        Runnable timeout = () -> {
+            if (finished.compareAndSet(false, true)) call.reject("Хранилище не отвечает", "STORAGE_TIMEOUT");
+        };
+        timer.postDelayed(timeout, 20000);
+        transfers.execute(() -> {
+            JSObject result = null;
+            String failure = null;
+            try {
+                Uri src = Uri.parse(from);
+                Uri dst = copyTrack(src, target, name, call.getString("tree", ""), finished);
+                long bytes = size(dst);
+                if (bytes <= 0) throw new IOException("Не удалось проверить размер копии");
+                result = new JSObject();
+                result.put("uri", dst.toString());
+                result.put("size", bytes);
+                // Исходник убирает клиент только после сохранения нового пути.
+                result.put("retained", !src.equals(dst));
+            } catch (Exception e) {
+                failure = "Не удалось перенести: " + e.getMessage();
+            } finally {
+                timer.removeCallbacks(timeout);
+                transferring.set(false);
+            }
+            if (finished.compareAndSet(false, true)) {
+                if (failure == null) call.resolve(result);
+                else call.reject(failure);
+            }
+        });
+    }
+
+    private Uri copyTrack(Uri src, String target, String name, String treeId, AtomicBoolean expired) throws IOException {
+        boolean tree = "tree".equals(target);
+        boolean shared = "shared".equals(target);
+        Uri root = tree ? Uri.parse(treeId) : null;
+        File file = tree ? null : new File(shared ? sharedDir() : appDir(), name);
+        Uri existing = tree ? findChild(root, name) : file.exists() ? Uri.fromFile(file) : null;
+        if (existing != null) {
+            if (src.equals(existing) || sameContent(src, existing)) return existing;
+            throw new IOException("В папке уже есть другой файл с таким именем");
+        }
+        long expected = size(src);
+        if (expected == 0 || expired.get()) throw new IOException("Перенос отменён");
+        if (shared && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            return publishAudio(src, file, expected, expired);
+        if (tree) {
+            Uri dir = DocumentsContract.buildDocumentUriUsingTree(root, DocumentsContract.getTreeDocumentId(root));
+            Uri dst = DocumentsContract.createDocument(getContext().getContentResolver(), dir, mime(name), name);
+            if (dst == null) throw new IOException("Не удалось создать файл в папке");
+            try {
+                try (InputStream in = open(src); OutputStream out = getContext().getContentResolver().openOutputStream(dst)) {
+                    copy(in, out);
+                }
+                checkCopy(dst, expected, expired);
+                return dst;
+            } catch (Exception e) {
+                remove(dst);
+                throw e;
+            }
+        }
+        File tmp = File.createTempFile(".musich-", ".part", file.getParentFile());
+        try {
+            try (InputStream in = open(src); OutputStream out = new FileOutputStream(tmp)) {
+                copy(in, out);
+            }
+            checkCopy(Uri.fromFile(tmp), expected, expired);
+            if (file.exists() || !tmp.renameTo(file)) throw new IOException("Не удалось сохранить копию");
+            return Uri.fromFile(file);
+        } finally {
+            tmp.delete();
+        }
+    }
+
+    // Android 10+ публикует аудио в общей папке только после успешной записи.
+    @android.annotation.TargetApi(29)
+    private Uri publishAudio(Uri src, File file, long expected, AtomicBoolean expired) throws IOException {
+        ContentResolver cr = getContext().getContentResolver();
+        ContentValues meta = new ContentValues();
+        meta.put(MediaStore.Audio.Media.DISPLAY_NAME, file.getName());
+        meta.put(MediaStore.Audio.Media.MIME_TYPE, mime(file.getName()));
+        meta.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/" + file.getParentFile().getName() + "/");
+        meta.put(MediaStore.Audio.Media.IS_PENDING, 1);
+        Uri pending = cr.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, meta);
+        if (pending == null) throw new IOException("Не удалось создать запись в Музыке");
+        boolean published = false;
+        try {
+            try (InputStream in = open(src); OutputStream out = cr.openOutputStream(pending)) {
+                copy(in, out);
+            }
+            // До публикации поле SIZE в базе Android ещё может быть пустым.
+            try (android.os.ParcelFileDescriptor fd = cr.openFileDescriptor(pending, "r")) {
+                long written = fd == null ? -1 : fd.getStatSize();
+                if (written <= 0 || (expected > 0 && written != expected) || expired.get())
+                    throw new IOException("Запись не завершена");
+            }
+            meta.clear();
+            meta.put(MediaStore.Audio.Media.IS_PENDING, 0);
+            if (cr.update(pending, meta, null, null) != 1) throw new IOException("Не удалось опубликовать трек");
+            if (!file.getName().equals(displayName(pending))) throw new IOException("Имя файла уже занято");
+            Uri dst = Uri.fromFile(file);
+            checkCopy(dst, expected, expired);
+            published = true;
+            return dst;
+        } finally {
+            if (!published) cr.delete(pending, null, null);
+        }
+    }
+
+    private void checkCopy(Uri dst, long expected, AtomicBoolean expired) throws IOException {
+        long copied = size(dst);
+        if (expired.get() || copied <= 0 || (expected > 0 && copied != expected))
+            throw new IOException("Не удалось проверить копию");
+    }
+
+    private boolean sameContent(Uri src, Uri dst) throws IOException {
+        if (size(src) != size(dst)) return false;
+        return java.util.Arrays.equals(digest(src), digest(dst));
+    }
+
+    private byte[] digest(Uri uri) throws IOException {
+        try (InputStream in = open(uri)) {
+            java.security.MessageDigest hash = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) hash.update(buf, 0, n);
+            return hash.digest();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
     }
 
     /** Переименовать на месте (трек с телефона ушёл на сервер — файл получает серверное имя), без копирования */

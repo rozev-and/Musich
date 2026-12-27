@@ -202,6 +202,7 @@ describe('папки с музыкой', () => {
     assert.ok(existsSync(join(other, 'Rock', 'a.wav')))
     const ch = (await s.app.inject(`/api/changes?since=${cursor}`)).json() as Changes
     assert.deepEqual(ch.tracks.map((t) => t.status), ['deleted', 'deleted'])
+    assert.ok(ch.tracks.every((t) => t.unlinked && !t.trashedAt))
     assert.ok(!((await s.app.inject('/api/tracks')).json() as Track[]).length)
 
     const last = await s.app.inject({ method: 'DELETE', url: `/api/folders?path=${encodeURIComponent(s.cfg.musicDir)}` })

@@ -1,14 +1,27 @@
+import { reviewScope, syncDecisions, reviewPage, receiveDecisions } from './lib/reviews'
+import { offerImport, forgetImport, resetImports, useImportChoice } from './lib/importChoice'
+import * as replicas from './lib/node/replicas'
 import { create } from 'zustand'
 import { livePosition, useBuffering, usePos, useProgress } from './lib/pos'
 import { prefetchAudio } from './lib/webcache'
+import { closeTopModal } from './lib/modalStack'
 import { useShallow } from 'zustand/react/shallow'
 import { detectLang, loadLang, setCurrentLang, t, tLater, type Lang, fmtSize } from './i18n'
-import { isHost, ownVolume } from './mode'
+import { localGenres, lookupScope, legacyDetails, migrateDetails, type Details } from './lib/lookupStorage'
+import { insertNext, remix, mix, modes, type ShuffleMode } from './lib/shuffle'
+import { isDesktop, isHost, ownVolume } from './mode'
 import { isLeaving } from './lib/accounts'
+import { serverHasCopy } from './lib/api'
 import { power as currentPower, watchPower, type Power } from './lib/power'
 import * as journal from './lib/node/journal'
+import * as mesh from './lib/node/mesh'
+import { peerInfo, hasPeerCopy, presence, removeSafely, connected } from './lib/node/meshPresence'
+import { fingerprint, meshFiles } from './lib/node/meshFiles'
+import { meshAudio } from './lib/node/meshAudio'
+import { inventory, meshPlays, meshTrack, type Change } from './lib/node/meshLibrary'
 import * as pinCode from './lib/pin'
 import { trackCover, type Covers } from './lib/covers'
+import { defaultPlayer, readPlayerLook, type PlayerLook } from './lib/playerLook'
 import { fontStack, loadLook, loadRadius, saveColor, saveLook, saveRadius, type CustomTheme, type FontId } from './lib/themes'
 import { artistsOf, hasArtist, setArtistSeparators } from './lib/artists'
 import { api, ApiError, getApiBase, getToken, mediaUrl, probe, setApiBase, setDeviceId, setToken, setUnauthorizedHandler, setViewAs, uploadCreated, uploadTrack, type Activity as ServerActivity, type AuthResult, type AuthStatus, type AuthUser, type ServerUser, type Changes, type Incoming, type Play, type Profile, type ServerPrefs, DEFAULT_SERVER_PREFS, type CompareResult, type IntegrationStatus, type ServerDevice, type ServerFolder, type ServerPlaylist, type ServerTrack, type Stats, type TokenInfo, mediaKeyFresh, setMediaKey, type DeviceInfo } from './lib/api'
@@ -65,6 +78,7 @@ interface Toast { id: number; text: string; kind: ToastKind }
 
 /** Что сейчас редактируем в диалоге картинки */
 export interface CoverEdit {
+  trackIds?: string[]
   key: string          // track:<id> | album:<название> | artist:<имя>
   kind: 'track' | 'album' | 'artist'
   title: string
@@ -74,9 +88,9 @@ export interface CoverEdit {
 // Интерфейс — в этом браузере: масштаб, с какой страницы открываться, колонки в списках треков, анимации
 export type TrackCol = 'album' | 'year' | 'size' | 'duration' | 'added'
 /** Что можно поставить в нижнюю панель телефона */
-export type NavId = 'home' | 'library' | 'albums' | 'playlists' | 'artists' | 'history' | 'sync' | 'settings'
+export type NavId = 'home' | 'library' | 'albums' | 'playlists' | 'artists' | 'history' | 'integrations' | 'sync' | 'settings'
 // пункты левой панели (на широком экране): разделы и «Корзина» (у хоста)
-export type SideId = 'home' | 'library' | 'albums' | 'artists' | 'history' | 'sync' | 'settings' | 'trash'
+export type SideId = 'home' | 'library' | 'albums' | 'artists' | 'history' | 'integrations' | 'sync' | 'settings' | 'trash'
 
 /** Что не показывать в общем списке «Треки»: альбомы, артисты (по имени) и плейлисты (по id) */
 export interface HiddenScopes {
@@ -86,32 +100,38 @@ export interface HiddenScopes {
 }
 
 export interface UiPrefs {
+  player: PlayerLook
   nav: NavId[] // нижняя панель на телефоне: что и в каком порядке
   side: SideId[] // левая панель на широком экране: что и в каком порядке («Настройки» — всегда)
   hidden: HiddenScopes
-  font: FontId // шрифт всего интерфейса, кроме логотипа; auto — как в теме
+  font: FontId // основной текст; auto — шрифт темы
+  fontDigits: boolean
+  fontHeadings: boolean
   scale: number // % от обычного размера
+  liquidGlass: boolean
   glass: number // прозрачность блоков, 0–100 %
   start: View
   cols: Record<TrackCol, boolean>
+  showRandom: boolean
   motion: boolean
-  coverTint: boolean // фон большого плеера — в цвет обложки играющего трека
+  snow: boolean
   saver: SaverMode // «Экономия заряда» (только на телефоне)
 }
 export type SaverMode = 'auto' | 'on' | 'off'
 const UI_KEY = 'musich-ui'
 const UI_DEFAULTS: UiPrefs = {
-  // в приложении альбомы, артисты и история по умолчанию — плитками на Главной
-  nav: isHost ? ['home', 'library', 'albums', 'artists', 'history', 'sync', 'settings'] : ['home', 'library', 'sync', 'settings'],
+  // нижнее меню телефона по умолчанию — 4 пункта; альбомы, артисты и история — плитками на Главной
+  nav: ['home', 'library', 'sync', 'settings'],
   side: ['home', 'library', 'albums', 'artists', 'history', 'sync', 'settings', ...(isHost ? (['trash'] as const) : [])],
   hidden: { album: [], artist: [], playlist: [] },
-  font: 'auto', glass: 0, scale: 100, start: 'home', cols: { album: true, year: false, size: true, duration: true, added: false }, motion: true, coverTint: true, saver: 'auto' }
+  liquidGlass: true, font: 'auto', fontDigits: false, fontHeadings: false, glass: 0, scale: 100, start: 'home', cols: { album: true, year: false, size: true, duration: true, added: false }, showRandom: true, motion: true, snow: true, player: defaultPlayer, saver: 'auto' }
 const loadUi = (): UiPrefs => {
   try {
     const stored = localStorage.getItem(UI_KEY)
     if (!stored) return UI_DEFAULTS
-    const p = JSON.parse(stored) as Partial<UiPrefs>
-    return { ...UI_DEFAULTS, ...p, cols: { ...UI_DEFAULTS.cols, ...p.cols }, hidden: { ...UI_DEFAULTS.hidden, ...p.hidden } }
+    const { homeSnow, coverTint, ...p } = JSON.parse(stored) as Partial<UiPrefs> & { homeSnow?: boolean; coverTint?: boolean }
+    if (p.nav && !p.nav.includes('settings')) p.nav = [...p.nav.slice(0, 5), 'settings']
+    return { ...UI_DEFAULTS, ...p, player: readPlayerLook(p.player, coverTint), snow: p.snow ?? homeSnow ?? UI_DEFAULTS.snow, cols: { ...UI_DEFAULTS.cols, ...p.cols }, hidden: { ...UI_DEFAULTS.hidden, ...p.hidden } }
   } catch (e) {
     console.warn('[UI] Failed to load UI prefs:', e)
     return UI_DEFAULTS
@@ -135,14 +155,11 @@ const applyUi = (u: UiPrefs) => {
   // в пикселях от наших 16 px (index.css): проценты считались бы от шрифта браузера, и 110 % могло выйти мельче 100 %
   root.style.fontSize = u.scale === 100 ? '' : `${(16 * u.scale) / 100}px`
   root.dataset.motion = u.motion ? 'on' : 'off'
-  // блоки полупрозрачные: фон темы просвечивает, под блоком размытие
-  if (u.glass > 0) {
-    root.style.setProperty('--widget-opacity', `${100 - u.glass}%`)
-    root.style.setProperty('--widget-blur', `blur(${Math.round(8 + u.glass / 4)}px)`)
-  } else {
-    root.style.removeProperty('--widget-opacity')
-    root.style.removeProperty('--widget-blur')
-  }
+  root.dataset.fontDigits = u.fontDigits ? 'interface' : 'default'
+  root.dataset.fontHeadings = u.fontHeadings ? 'interface' : 'default'
+  // Ползунок меняет только заливку карточек. Стекло и панели управления от него не зависят.
+  root.dataset.liquidGlass = u.liquidGlass === false ? 'off' : 'on'
+  root.style.setProperty('--widget-opacity', `${100 - u.glass}%`)
   const font = fontStack(u.font)
   if (font) root.style.setProperty('--user-font', font)
   else root.style.removeProperty('--user-font')
@@ -155,7 +172,11 @@ export type Normalize = 'off' | 'auto' | 'tags'
 export type QueueEnd = 'stop' | 'repeat' | 'radio'
 
 interface Settings {
+  shuffleMode: ShuffleMode
   autoDownload: boolean
+  cacheWhilePlaying: boolean
+  // «Вручную»: на телефон только то, что выбрал сам (скачал трек, отметил плейлист / альбом / артиста), избранное не качаем
+  manualOnly: boolean
   wifiOnly: boolean
   storageLimitGb: number // телефон: сколько места можно занять музыкой; 0 — без лимита (предупреждаем и предлагаем почистить)
   askOnDelete: boolean
@@ -173,10 +194,10 @@ interface Settings {
 
 // Настройки воспроизведения помним в этом браузере
 const PLAYBACK_KEY = 'musich-playback'
-const PLAYBACK_FIELDS = ['crossfade', 'normalize', 'queueEnd', 'hotkeys', 'resumeMin', 'eq', 'eqGains', 'quality', 'qualityMobileOnly'] as const
+const PLAYBACK_FIELDS = ['shuffleMode', 'crossfade', 'normalize', 'queueEnd', 'hotkeys', 'resumeMin', 'eq', 'eqGains', 'quality', 'qualityMobileOnly'] as const
 type PlaybackSettings = Pick<Settings, (typeof PLAYBACK_FIELDS)[number]>
 const PLAYBACK_DEFAULTS: PlaybackSettings = {
-  crossfade: 0, normalize: 'off', queueEnd: 'repeat', hotkeys: true, resumeMin: 20, eq: false, eqGains: [0, 0, 0, 0, 0], quality: 'original', qualityMobileOnly: true,
+  shuffleMode: 'classic', crossfade: 0, normalize: 'off', queueEnd: 'repeat', hotkeys: true, resumeMin: 20, eq: false, eqGains: [0, 0, 0, 0, 0], quality: 'original', qualityMobileOnly: true,
 }
 const loadPlayback = (): PlaybackSettings => {
   try {
@@ -184,6 +205,7 @@ const loadPlayback = (): PlaybackSettings => {
     const p = { ...PLAYBACK_DEFAULTS, ...saved } as PlaybackSettings
     // раньше было «по треку / по альбому» — это теперь «по тегам»
     if ((saved.normalize as string) === 'track' || (saved.normalize as string) === 'album') p.normalize = 'tags'
+    if (!modes.includes(p.shuffleMode)) p.shuffleMode = 'classic'
     if (!Array.isArray(p.eqGains) || p.eqGains.length !== PLAYBACK_DEFAULTS.eqGains.length) p.eqGains = [...PLAYBACK_DEFAULTS.eqGains]
     return p
   } catch {
@@ -234,6 +256,7 @@ export interface State {
   ui: UiPrefs
   setUi: (patch: Partial<UiPrefs>) => void
   filter: Filter
+  homeFilter?: Filter
   scope: Scope
   query: string
   theme: Theme
@@ -257,6 +280,8 @@ export interface State {
 
   currentId: string | null
   queue: string[] | null // null — играем всю библиотеку по порядку
+  queueCursor: number // позиция в списке, где одна песня может встретиться несколько раз
+  peerCopies: ReadonlySet<string>
   queueName: string      // откуда играем: «Все треки», плейлист, альбом
   upNext: string[]       // «играть следующим» / «в конец очереди» — идут раньше основного порядка
   history: string[]      // что уже играло
@@ -299,12 +324,13 @@ export interface State {
   prefs: ServerPrefs // общие настройки сервера: история, корзина, скан, файлы и номера
   historyPaused: boolean // «не записывать историю» — только в этом браузере
   power: Power & { saving: boolean } // экран, батарея и включена ли сейчас экономия заряда
-  storage: import('./lib/device-api').StoragePrefs & { moving: { done: number; total: number } | null } // телефон: где лежит музыка
+  storage: import('./lib/device-api').StoragePrefs & { transferPaused?: boolean; moving: { done: number; total: number } | null } // телефон: где лежит музыка
   setStorage: (patch: { folder?: 'default' | 'custom'; keep?: boolean }) => Promise<void>
   setPrefs: (patch: Partial<ServerPrefs>) => Promise<void>
   saveTracksView: (v: import('./lib/api').TracksView) => void // порядок и фильтры «Треков» — в аккаунт, тихо
   setHistoryPaused: (v: boolean) => void
   rescanning: boolean
+  refreshingTracks: boolean
   musicFolders: MusicFolder[] // откуда сервер берёт музыку
   conn: Conn
   standalone: boolean // телефон без привязанного сервера: всё живёт на нём
@@ -336,9 +362,10 @@ export interface State {
   loadPlays: () => Promise<void>
   recordPlay: (trackId: string) => Promise<void>
   openRename: (id: string | null) => void
-  renameTrack: (id: string, patch: { title?: string; artist?: string; album?: string; year?: number }) => Promise<void>
+  saveDetails: (id: string, patch: Details) => Promise<void>
+  renameTrack: (id: string, patch: { title?: string; artist?: string; album?: string; year?: number }) => Promise<string | void>
   resetTrackEdits: (id: string) => Promise<void> // убрать правки «только в MUSICH» — снова как в тегах файла
-  embedAlbumCover: (album: string) => Promise<void> // своя обложка альбома — во все его файлы
+  embedAlbumCover: (album: string, ids?: string[]) => Promise<void> // своя обложка альбома — во все его файлы
   openArtistRename: (names: string[] | null) => void
   renameArtist: (from: string, to: string) => Promise<void>
 
@@ -369,8 +396,9 @@ export interface State {
   createToken: (name: string) => Promise<(TokenInfo & { token: string }) | null> // сам токен — показать один раз
   revokeToken: (id: string) => Promise<void>
 
-  setView: (v: View) => void
+  setView: (v: View, homeFilter?: Filter) => void
   setFilter: (f: Filter) => void
+  leaveScope: () => void
   openScope: (s: Scope) => void
   setQuery: (q: string) => void
   setTheme: (t: Theme) => void
@@ -383,7 +411,8 @@ export interface State {
   setAlbumsTab: (t: AlbumsTab) => void
   openPlaylist: (id: string) => void
 
-  play: (id: string, queue?: string[] | null, queueName?: string) => void
+  play: (id: string, queue?: string[] | null, queueName?: string, position?: number) => void
+  stopPlayback: () => void
   startRadio: (seed: { trackId?: string; artist?: string }) => Promise<void> // радио по библиотеке (lib/radio.ts)
   toggle: () => void
   next: () => void
@@ -413,7 +442,7 @@ export interface State {
   clearSelection: () => void
 
   openCoverEdit: (e: CoverEdit | null) => void
-  setCover: (key: string, url: string | null) => Promise<void>
+  setCover: (key: string, url: string | null, ids?: string[]) => Promise<true | void>
 
   openPicker: (ids: string[] | null) => void
   openPlaylistEditor: (e: PlaylistEditor) => void
@@ -424,6 +453,7 @@ export interface State {
   movePlaylist: (from: number, to: number) => void // порядок своих плейлистов (без «Избранного»)
   renumbering: boolean // идёт перенос номера трека — файлы переписываются, второй перенос ждёт
   moveTrackNumber: (id: string, to: number) => Promise<void>
+  moveLibraryOrder: (id: string, after: string | null) => void
   setKeepOffline: (pid: string, v: boolean) => void
   keepScopes: { album: string[]; artist: string[] } // телефон: альбомы и артисты, которые держим на устройстве
   setKeepScope: (type: 'album' | 'artist', value: string, v: boolean) => void
@@ -431,20 +461,26 @@ export interface State {
   deletePlaylist: (id: string) => Promise<void>
 
   download: (id: string) => void
+  cachePlayedTrack: (id: string) => void
   downloadMany: (ids: string[]) => void
   askDelete: (id: string | null) => void
   deleteFromDevice: (id: string) => void
   freeUpSpace: (ids: string[], opts?: { stopKeep?: boolean }) => Promise<void> // убрать с телефона пачкой (на сервере остаётся, само больше не качается); stopKeep — заодно выключить «держать Избранное на телефоне» и «качать всё»
   deleteEverywhere: (id: string) => Promise<void>
+  meshTrash: () => import('./lib/api').TrashItem[]
+  resolveMesh: (event: journal.JournalEvent, latest: string, alternative: string) => void
+  purgeMesh: (id: string, at: string) => boolean
+  restoreMesh: (id: string) => boolean
   setUploadOpen: (v: boolean) => void
   uploadFiles: (files: File[]) => Promise<void>
-  forgetDevice: (id: string) => Promise<void>
+  forgetDevice: (id: string) => Promise<boolean>
   syncNow: () => void
   pauseSync: () => void // телефон: «Остановить» — после текущих файлов ничего больше не качаем и не отправляем
   resumeSync: () => void // «Продолжить»
   checkSync: (silent?: boolean) => Promise<void> // скачанное на месте и целое, пропавшее — заново; silent — сообщить, только если что-то пропало
   pullChanges: () => Promise<void> // забрать изменения с сервера сразу, не дожидаясь опроса
   rescan: () => Promise<void>
+  refreshTracks: () => Promise<void>
   addMusicFolder: (path: string, userId?: string) => Promise<boolean> // false — не добавили (дубль, пересечение, ошибка); userId — чья (по умолчанию своя)
   removeMusicFolder: (path: string) => Promise<void>
   setUploadFolder: (path: string) => Promise<void>
@@ -476,12 +512,14 @@ const errorText = (e: unknown) => (e instanceof ApiError ? e.message : t('auth.o
 
 // Вход и регистрация (docs/USERS.md): куда слать и что
 const AUTH_PATH: Record<AuthMode, string> = { login: '/auth/login', register: '/auth/register', setup: '/auth/setup', claim: '/auth/claim' }
+const loginLabel = () => isHost ? 'Web · ' + browserName() : isDesktop ? 'MUSICH · Windows' : 'MUSICH · Android'
 const authBody = (f: AuthForm) => {
+  const session = { client: isHost ? 'web' : 'app', label: loginLabel() }
   const login = f.login.trim()
   // при входе name — подпись входа в «Устройствах и входах», как раньше; при создании аккаунта — имя для показа
-  if (f.mode === 'login') return { login, password: f.password, name: browserName(), ...(f.code?.trim() ? { code: f.code.trim() } : {}) }
-  if (f.mode === 'claim') return { login, password: f.password }
-  return { login, password: f.password, ...(f.name?.trim() ? { name: f.name.trim() } : {}) }
+  if (f.mode === 'login') return { ...session, login, password: f.password, name: session.label, ...(f.code?.trim() ? { code: f.code.trim() } : {}) }
+  if (f.mode === 'claim') return { ...session, login, password: f.password }
+  return { ...session, login, password: f.password, ...(f.name?.trim() ? { name: f.name.trim() } : {}) }
 }
 // Ошибка входа — понятным текстом на языке интерфейса
 const authError = (e: unknown, mode: AuthMode) => {
@@ -687,12 +725,14 @@ const saveFlag = (key: string, v: boolean) => {
 
 // «держать на устройстве» у плейлистов и «Избранного», «скачивать всё», «только по Wi‑Fi» — помним на телефоне
 const KEEP_KEY = 'musich-keep'
-type Keep = { liked: boolean; playlists: string[]; albums: string[]; artists: string[]; autoDownload: boolean; wifiOnly: boolean; paused: boolean; limitGb?: number }
+type Keep = { liked: boolean; playlists: string[]; albums: string[]; artists: string[]; autoDownload: boolean; cacheWhilePlaying?: boolean; manualOnly?: boolean; wifiOnly: boolean; paused: boolean; limitGb?: number }
 const loadKeep = (): Keep => {
   try {
-    return { liked: true, playlists: [], albums: [], artists: [], autoDownload: false, wifiOnly: true, paused: false, ...JSON.parse(localStorage.getItem(KEEP_KEY) ?? '{}') }
+    // новая установка — «Вручную»: само ничего не качаем. У тех, кто уже настраивал, режим прежний
+    const saved = localStorage.getItem(KEEP_KEY)
+    return { liked: true, playlists: [], albums: [], artists: [], autoDownload: false, manualOnly: saved === null, wifiOnly: true, paused: false, ...JSON.parse(saved ?? '{}') }
   } catch {
-    return { liked: true, playlists: [], albums: [], artists: [], autoDownload: false, wifiOnly: true, paused: false }
+    return { liked: true, playlists: [], albums: [], artists: [], autoDownload: false, manualOnly: true, wifiOnly: true, paused: false }
   }
 }
 const saveKeep = (patch: Partial<Keep>) => {
@@ -706,14 +746,14 @@ const saveKeep = (patch: Partial<Keep>) => {
 // Что играло и где остановились — чтобы после перезагрузки страницы продолжить с того же места.
 // Ссылки на треки, которых на сервере уже нет, выкидываем, когда библиотека загрузится (keepKnown)
 const PLAYER_KEY = 'tunich-player'
-const PLAYER_FIELDS = ['currentId', 'position', 'queue', 'queueName', 'upNext', 'history', 'volume', 'shuffle', 'shuffleOrder', 'repeat'] as const
+const PLAYER_FIELDS = ['currentId', 'position', 'queue', 'queueCursor', 'queueAnchor', 'queueName', 'upNext', 'history', 'volume', 'shuffle', 'shuffleOrder', 'repeat'] as const
 type SavedPlayer = Partial<Pick<State, (typeof PLAYER_FIELDS)[number]>>
 
 const savedPlayer = ((): SavedPlayer => {
   try {
     const p: SavedPlayer = JSON.parse(localStorage.getItem(PLAYER_KEY) ?? '{}')
     // раньше «Все треки» сохранялось строкой; теперь это пустое имя, а подпись — на языке интерфейса
-    return { ...p, queueName: p.queueName === 'Все треки' ? '' : p.queueName }
+    return { ...p, queueName: typeof p.queueName === 'string' && p.queueName !== 'Все треки' ? p.queueName : '' }
   } catch {
     return {}
   }
@@ -730,8 +770,12 @@ const toTrack = (s: ServerTrack): Track => ({
   title: s.title,
   artist: s.artist,
   album: s.album,
+  genre: s.genre,
+  genreEdited: s.genreEdited,
+  lyrics: s.lyrics,
   year: s.year,
   trackNo: s.trackNo,
+  libraryOrder: s.libraryOrder,
   duration: s.duration,
   gain: s.gain,
   albumGain: s.albumGain,
@@ -746,6 +790,7 @@ const toTrack = (s: ServerTrack): Track => ({
   file: s.fileName,
   edited: s.edited,
   hash: s.hash,
+  mediaHash: s.mediaHash,
   autoGain: s.autoGain,
   fileChanged: s.fileChanged,
   fileChanges: s.fileChanges,
@@ -961,23 +1006,270 @@ export const useStore = create<State>((set, get) => {
 
   const findPlaylist = (pid: string) => withLiked(get().tracks, get().playlists, get().likedOffline, get().plays).find((p) => p.id === pid)
 
+  let orderQueue = Promise.resolve()
+  const hostOrderPending: journal.JournalEvent[] = []
+  const serverOrder = new Map<string, number>()
+  let projectedOrder = false
+  const projectedLikes = new Set<string>()
+  const projectedFields = new Set<string>()
+  const projectedPlaylists = new Set<string>()
+  const hiddenTracks = new Map<string, Track>()
+  const projectedCovers = new Set<string>()
+  let verifiedLibrary = ''
+  const meshState = () => {
+    if (isHost || !dev || get().viewAs || get().mergePending || foreignData() || isLeaving() || leavingAccount) return null
+    const state = mesh.loadMesh()
+    if (get().standalone) return state && !state.server && state.library.startsWith('local:') ? state : null
+    if (!dev.savedServer()) return null
+    const uid = get().me?.id ?? ls.get(MIRROR_USER)
+    return state && (state.server ?? state.library) === `${dev.savedNode()}:${uid}` ? state : null
+  }
+  const meshV2 = () => {
+    const state = meshState()
+    return state?.version === 2 ? state : null
+  }
+  const activeMesh = () => paused() || get().locked || !['online', 'local', 'offline'].includes(get().conn) ? null : meshState()
+  const meshExpiry = (at: string) => Date.parse(at) + (meshV2()?.trashDays ?? 30) * 86400000
+  const binChanges = (state: mesh.MeshState, changes: Map<string, string>, added: Map<string, ServerTrack>) => {
+    const trash = { ...state.trash }
+    let dirty = false
+    for (const [id, at] of changes) {
+      if (meshExpiry(at) <= Date.now() || meshInventory().purged.get(id) === at) continue
+      const row = dev?.mirrorTrack(id) ?? added.get(id)
+      if (!row || trash[id]?.at === at || (trash[id] && trash[id].at > at)) continue
+      trash[id] = { row, at }
+      dirty = true
+    }
+    if (dirty) mesh.saveMesh({ ...state, trash })
+  }
+  const expireBin = async () => {
+    const state = activeMesh()
+    if (!dev || !state?.trash) return
+    const removed = meshInventory().removed
+    for (const [id, item] of Object.entries(state.trash)) {
+      if (meshExpiry(item.at) > Date.now() && meshInventory().purged.get(id) !== item.at) continue
+      const current = activeMesh()
+      if (!current || current.node !== state.node || current.trash?.[id]?.at !== item.at) return
+      if ((!dev.mirrorTrack(id) || removed.has(id)) && !get().tracks.some((x) => x.id === id) && dev.isLocal(id))
+        await dev.removeLocal(id, false)
+      const latest = activeMesh()
+      if (!latest || latest.node !== state.node || latest.trash?.[id]?.at !== item.at) return
+      const trash = { ...latest.trash }
+      delete trash[id]
+      mesh.saveMesh({ ...latest, trash })
+    }
+  }
+  const acceptSnapshot = (ch: Changes) => {
+    if (isHost || !dev || get().viewAs || !ch.mesh || ch.mesh.user !== get().me?.id || isLeaving() || leavingAccount) return
+    const { user, node, vector, hlc } = ch.mesh
+    const library = `${node}:${user}`
+    const old = mesh.loadMesh()
+    // Никогда не переносим очередь и ключи в другую библиотеку.
+    const solo = old && !old.server && old.library.startsWith('local:') && (get().standalone || get().mergePending) && !ch.mesh.salted && ch.mesh.version === 2
+    if (old && !solo && (old.server ?? old.library) !== library && mesh.pendingMesh(old).length) return
+    const base = solo ? { ...old, server: library } : old && (old.server ?? old.library) === library ? old : mesh.emptyMesh(library)
+    let state = mesh.confirm(base, vector, hlc)
+    if (ch.mesh.origin) state = mesh.relaySnapshot(state, node, ch.mesh.origin, ch.mesh.relay ?? [])
+    if (ch.mesh.tail) state = mesh.relayPeers(state, ch.mesh.tail)
+    if (ch.mesh.sources) state = mesh.confirm(state, Object.fromEntries(Object.entries(ch.mesh.sources).map(([k,n]) => ['srv-' + k,n])), null)
+    if (ch.mesh.sources && JSON.stringify(state.sources) !== JSON.stringify(ch.mesh.sources))
+      state = { ...state, sources: ch.mesh.sources }
+    const days = ch.mesh.trashDays ?? 30
+    const trashDays = Number.isInteger(days) && days > 0 && days <= 365 ? days : 30
+    if (state.version !== ch.mesh.version || state.salted !== ch.mesh.salted || state.trashDays !== trashDays)
+      state = { ...state, version: ch.mesh.version, salted: ch.mesh.salted, trashDays }
+    if (state.trackDetails !== !!ch.mesh.trackDetails) state = { ...state, trackDetails: !!ch.mesh.trackDetails }
+    if (old !== state) mesh.saveMesh(state)
+    if (state.clock) journal.observe(state.clock)
+    if (dev.savedNode() !== node) dev.saveNode(node)
+    verifiedLibrary = library
+  }
+  const fetchChanges = async () => {
+    const state = meshV2()
+    const relay = state && mesh.links(state.library).length
+      ? '&relay=' + (state.confirmed['srv-' + (state.server ?? state.library).split(':')[0]] ?? 0) +
+        '&peers=' + Object.entries(state.confirmed).reduce((sum, [k, n]) => k.startsWith('mesh-') ? sum + n : sum, 0) : ''
+    const owner = reviewScope(get())
+    const ch = await api<Changes>(`/changes?since=${cursor}${isHost ? '' : '&mesh=1' + relay}`)
+    if (owner === reviewScope(get())) syncDecisions(get(), ch.reviews)
+    if (!ch.mesh) verifiedLibrary = ''
+    return ch
+  }
+  const pushMesh = async () => {
+    for (let round = 0; round < 200; round++) {
+      const state = activeMesh()
+      if (!state || (state.server ?? state.library) !== verifiedLibrary || get().conn !== 'online') return
+      const events = await mesh.serverBatch(state, async (e) => {
+        if (activeMesh()?.library !== state.library) return false
+        if (e.type === 'track.add' && !dev?.mirrorTrack(e.key)) {
+          const track = meshTrack(e, 0)
+          const src = dev?.localSrc(e.key)
+          if (!src || !dev || held() || !(await dev.canDownload(get().settings.wifiOnly))) return false
+          const data = await fetch(src).then((r) => r.blob())
+          if (await fingerprint(data) !== track.hash || activeMesh()?.library !== state.library) return false
+          const uploaded = await uploadTrack(new File([data], track.fileName), () => {})
+          if (uploaded.id !== e.key) throw new Error('Mesh ID mismatch')
+        }
+        if (e.type === 'cover.set') {
+          const { hash, mime } = e.value as { hash: string; mime: string }
+          const src = dev?.localImage('mesh:' + hash)
+          if (!src) return false
+          const data = await fetch(src).then((r) => r.blob())
+          if (activeMesh()?.library !== state.library) return false
+          await api('/sync/assets/' + hash, { method: 'PUT', blob: data.slice(0, data.size, mime) })
+        }
+        return true
+      })
+      if (!events.length || activeMesh()?.library !== state.library || (state.server ?? state.library) !== verifiedLibrary) return
+      const r = await api<{ vector: mesh.Vector }>('/sync/push', { method: 'POST', body: { library: verifiedLibrary, events } })
+      if (activeMesh()?.library !== state.library) return
+      await get().pullChanges()
+      const confirmed = activeMesh()?.confirmed
+      if (!confirmed || events.some((e) => (r.vector[e.node] ?? 0) < e.n || (confirmed[e.node] ?? 0) < e.n)) return
+    }
+  }
+
+  const commitMesh = (state: mesh.MeshState, changes: Change[]) => {
+    if (meshState() !== state || !changes.length) return false
+    const node = state.node
+    let n = mesh.vector(state)[node] ?? 0
+    if (state.clock) journal.observe(state.clock)
+    const last = new Map<string, journal.JournalEvent>()
+    for (const e of state.events) {
+      const k = e.key + '/' + e.field
+      if (!last.has(k) || mesh.compareEvents(e, last.get(k)!) > 0) last.set(k, e)
+    }
+    const events = changes.map(({ key, field, type, value }) => {
+      n++
+      const k = key + '/' + field
+      if (type === 'track.delete') value = { seen: { ...state.sources, ...mesh.vector(state) } }
+      const event = { id: `${node}:${n}`, node, n, hlc: journal.tick(), type, key, field, value, base: last.get(k)?.id ?? null }
+      last.set(k, event)
+      return event
+    })
+    try {
+      mesh.saveMesh(mesh.receive(state, events))
+    } catch {
+      get().toast(t('mesh.saveError'), 'error')
+      return false
+    }
+    refold()
+    scheduleSync()
+    window.dispatchEvent(new Event('musich-mesh-sync'))
+    return true
+  }
+  const recordMesh = (state: mesh.MeshState, keys: string[], type: 'library.move' | 'like.set', value: unknown) =>
+    commitMesh(state, keys.map((key) => ({ key, type, value, field: type === 'library.move' ? 'order' : 'like' })))
+
+  const meshCover = async (library: string, key: string, url?: string | null) => {
+    let value
+    if (url) {
+      const blob = await dataUrlBlob(url)
+      if (blob.size > 5242880 || !['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) throw new Error(t('mesh.saveError'))
+      const hash = await fingerprint(blob)
+      if (!dev || meshV2()?.library !== library) throw new Error(t('mesh.saveError'))
+      await dev.saveMeshCover(hash, blob)
+      value = { hash, mime: blob.type }
+    }
+    const state = meshV2()
+    if (state?.library !== library || !commitMesh(state, [{ type: value ? 'cover.set' : 'cover.clear', key, field: '', value }]))
+      throw new Error(t('mesh.saveError'))
+  }
+
   // ---- журнал телефона (lib/node/journal.ts) ----
   // Действие идёт в журнал, если сервера нет, он не на связи, ждём «Объединить» или трек/плейлист ещё только на телефоне;
   // иначе — прямо на сервер, как раньше. Журнал уходит на сервер в runSync (pushJournal)
   const inJournal = (key: string) => journal.pending().some((e) => e.key === key)
   const viaJournal = (ids: string[] = [], pid?: string) =>
-    !isHost && (get().standalone || get().mergePending || get().conn !== 'online' || ids.some(isPendingId) || (!!pid && inJournal(pid)))
+    !isHost && (!!meshV2() || get().standalone || get().mergePending || get().conn !== 'online' || ids.some(isPendingId) || (!!pid && inJournal(pid)))
   const record = (type: journal.JournalEvent['type'], key: string, field: string, value?: unknown) => {
+    const state = meshV2()
+    const v = value as { track?: string; after?: string } | undefined
+    if (state && !isPendingId(key) && !v?.track?.startsWith('up:') && !v?.after?.startsWith('up:') && !inJournal(key)) {
+      commitMesh(state, [{ type, key, field, value }])
+      return
+    }
     const e = journal.append(type, key, field, value)
-    const f = journal.fold(get().tracks, get().playlists, [e])
-    set({ tracks: f.tracks, playlists: f.playlists.sort(byPosition) })
+    if (type === 'library.move') refold()
+    else {
+      const f = journal.fold(get().tracks, get().playlists, [e])
+      set({ tracks: f.tracks, playlists: f.playlists.sort(byPosition) })
+    }
     scheduleSync()
   }
   // то, что ещё не ушло на сервер, — поверх того, что пришло от него
   const refold = () => {
-    if (isHost || !journal.pending().length) return
-    const f = journal.fold(get().tracks, get().playlists)
-    set({ tracks: f.tracks, playlists: f.playlists.sort(byPosition) })
+    const state = meshState()
+    const events = isHost ? hostOrderPending : [...journal.pending(), ...(state ? mesh.projectedMesh(state) : [])].sort(mesh.compareEvents)
+    if (!events.length && !projectedOrder && !projectedLikes.size && !projectedFields.size && !projectedPlaylists.size && !hiddenTracks.size && !projectedCovers.size) return
+    const { added, removed, covers } = inventory(events)
+    if (state && removed.size) binChanges(state, removed, added)
+    const baseTracks = new Map(get().tracks.map((x) => [x.id, x]))
+    for (const e of events) if (e.type === 'track.restore' && !removed.has(e.key) && state?.trash?.[e.key])
+      baseTracks.set(e.key, toTrack(state.trash[e.key].row))
+    for (const [id, track] of hiddenTracks) if (!baseTracks.has(id) && (dev?.mirrorTrack(id) || added.has(id))) baseTracks.set(id, track)
+    hiddenTracks.clear()
+    let top = Math.min(1, ...[...baseTracks.values()].map((x) => dev?.mirrorTrack(x.id)?.libraryOrder ?? 1))
+    for (const [id, row] of added) if (!dev?.mirrorTrack(id)) baseTracks.set(id, toTrack({ ...row, libraryOrder: --top }))
+    for (const id of removed.keys()) {
+      const track = baseTracks.get(id)
+      if (track) hiddenTracks.set(id, track)
+      baseTracks.delete(id)
+    }
+    // Частичный ответ /changes содержит только сдвинутые позиции. Не накладываем правки на свою же проекцию.
+    const tracks = [...baseTracks.values()].map((track) => {
+      const base = projectedFields.has(track.id) && dev?.mirrorTrack(track.id)
+      if (base) track = toTrack(base)
+      const order = isHost ? serverOrder.get(track.id) : dev?.mirrorTrack(track.id)?.libraryOrder
+      const like = projectedLikes.has(track.id) ? dev?.mirrorTrack(track.id) : null
+      if (like) return { ...track, libraryOrder: order ?? track.libraryOrder, liked: like.liked, likedAt: like.likedAt ? Date.parse(like.likedAt) : undefined }
+      return projectedOrder && order != null && order !== track.libraryOrder ? { ...track, libraryOrder: order } : track
+    })
+    projectedOrder = events.some((e) => e.type === 'library.move')
+    projectedLikes.clear()
+    projectedFields.clear()
+    const lists = new Map(get().playlists.map((p) => [p.id, p]))
+    const art = { ...get().covers }
+    if (dev && (projectedPlaylists.size || projectedCovers.size)) {
+      const snapshot = dev.mirrorChanges()
+      for (const id of projectedPlaylists) {
+        const row = snapshot.playlists.find((x) => x.id === id)
+        if (row && !row.deleted) lists.set(id, toPlaylist(row, lists.get(id)?.keepOffline ?? loadKeep().playlists.includes(id)))
+        else lists.delete(id)
+      }
+      for (const key of projectedCovers) {
+        const c = snapshot.covers.find((x) => coverKey(x.kind, x.key) === key)
+        if (c && !c.deleted) art[key] = dev.localImage(key + ':' + c.seq) ?? mediaUrl(coverPath(c.kind, c.key), c.seq)
+        else delete art[key]
+      }
+    }
+    projectedPlaylists.clear()
+    projectedCovers.clear()
+    for (const e of events) {
+      if (e.type.startsWith('playlist.')) projectedPlaylists.add(e.key)
+      if (e.type === 'track.set' || e.type === 'track.reset') projectedFields.add(e.key)
+    }
+    for (const e of events) if (e.type === 'like.set') projectedLikes.add(e.key)
+    const f = journal.fold(tracks, [...lists.values()], events)
+    for (const [key, image] of covers) {
+      const src = image && dev?.localImage('mesh:' + image.hash)
+      if (image && !src) continue
+      if (key.startsWith('playlist:')) {
+        const id = key.slice(9)
+        projectedPlaylists.add(id)
+        f.playlists = f.playlists.map((p) => p.id === id ? { ...p, coverUrl: src || undefined } : p)
+      } else {
+        projectedCovers.add(key)
+        if (src) art[key] = src
+        else delete art[key]
+      }
+    }
+    set({ tracks: f.tracks, playlists: f.playlists.sort(byPosition), covers: art })
+    const current = get().currentId
+    if (current && removed.has(current)) {
+      set({ currentId: null, playing: false, position: 0 })
+      syncAudio()
+    }
   }
   // журнал — на сервер: по порядку, до первого события про ещё не отправленный файл
   const pushJournal = async (): Promise<void> => {
@@ -994,8 +1286,16 @@ export const useStore = create<State>((set, get) => {
     let lostPlaylists = false
     try {
       for (let round = 0; round < 200; round++) {
-        const events = journal.sendable().slice(0, 300)
+        let events = journal.sendable().slice(0, 300)
         if (!events.length || get().conn !== 'online') break
+        const firstOrder = events.findIndex((event) => event.type === 'library.move')
+        if (firstOrder >= 0) {
+          const supported = await api('/tracks/renumber/status').then(() => true, () => false)
+          if (!supported) {
+            events = events.slice(0, firstOrder)
+            if (!events.length) break
+          }
+        }
         const r = await api<{ stored: number; applied: number; rejected: number; vector: Record<string, number> }>('/sync/push', { method: 'POST', body: { events } })
         const have = r.vector[journal.nodeId()] ?? 0
         // сервер нас не помнит (новая база, другой сервер) — новый узел и номера с 1 (один раз)
@@ -1037,8 +1337,11 @@ export const useStore = create<State>((set, get) => {
   // Лайк ставим/снимаем пачкой: сразу на экране, потом на сервере; не вышло — возвращаем как было
   const setLiked = (ids: string[], liked: boolean) => {
     if (readOnly()) return
-    if (viaJournal(ids)) {
-      for (const id of ids) record('like.set', id, 'like', liked)
+    const state = meshState()
+    if (viaJournal(ids) || state) {
+      const stable = state ? ids.filter((id) => !isPendingId(id)) : []
+      if (state && stable.length) recordMesh(state, stable, 'like.set', liked)
+      for (const id of ids) if (!state || isPendingId(id)) record('like.set', id, 'like', liked)
       if (liked && get().likedOffline) scheduleSync()
       return
     }
@@ -1078,7 +1381,7 @@ export const useStore = create<State>((set, get) => {
     const s = get().settings
     if (s.quality === 'original') return null
     const mobile = isHost ? (navigator as { connection?: { type?: string } }).connection?.type === 'cellular' : onCellular
-    return !s.qualityMobileOnly || mobile ? s.quality : null
+    return isDesktop || !s.qualityMobileOnly || mobile ? s.quality : null
   }
   const streamUrl = (id: string, hash?: string) => {
     const u = mediaUrl(`/tracks/${id}/file`, hash)
@@ -1086,10 +1389,177 @@ export const useStore = create<State>((set, get) => {
     return q ? `${u}&q=${q}` : u
   }
 
-  // Подгоняем <audio> под стейт: нужный файл, позиция, играть или стоять
+  const peerAvailable = (id: string) => {
+    const state = activeMesh()
+    return !!state && mesh.links(state.library).some((link) => hasPeerCopy(link.id, id))
+  }
+  let listeningFor: string | undefined
+  let live: ReturnType<typeof meshAudio>
+  const stopLive = () => {
+    if (!live) return
+    if (audio && audio.dataset.origin === 'peer' && audio.dataset.id === live.id) {
+      audio.pause()
+      delete audio.dataset.id
+      audio.removeAttribute('src')
+    }
+    live.close()
+    live = undefined
+  }
+  const waitForFile = () => {
+    if (!live) return
+    if (audio?.dataset.id === get().currentId && audio.currentTime) set({ position: audio.currentTime })
+    stopLive()
+    if (!listeningFor) syncAudio()
+  }
+  let temporary: { id: string; url: string } | undefined
+  let peerTimer: ReturnType<typeof setTimeout> | undefined
+  let failedServer = ''
+  let failedPeer = ''
+  const resetPeerTimer = (id: string) => {
+    clearTimeout(peerTimer)
+    peerTimer = setTimeout(() => {
+      if (listeningFor !== id) return
+      stopLive()
+      listeningFor = undefined
+      failedPeer = id
+      if (get().currentId === id) {
+        syncAudio()
+        scheduleSync()
+      }
+    }, 22000)
+  }
+  onDispose(() => { stopLive(); clearTimeout(peerTimer); if (temporary) URL.revokeObjectURL(temporary.url) })
+
+  const routeScope = () => {
+    const s = get()
+    if (!s || s.standalone || s.viewAs || s.mergePending || leavingAccount || isLeaving() || s.locked) return ''
+    if (isHost) return s.me ? location.origin + ':' + s.me.id : ''
+    const state = meshState()
+    return state ? state.server ?? state.library : ''
+  }
+  let relaying = false
+  let replicaBusy = ''
+  let replicaFailed = ''
+  let backupUntil = 0
+  const routesTick = async (force = false) => {
+    const scope = routeScope()
+    if (!scope || !getToken() || relaying) return
+    if (get().conn === 'online' && (force || backupUntil <= Date.now())) {
+      try {
+        await replicas.renew(scope, meshState, routeScope, force)
+        if (force) backupUntil = 0
+        return
+      } catch {
+        if (routeScope() !== scope || !getToken()) return
+      }
+    }
+    if (!replicas.routes(scope).length || held() || paused()) return
+    relaying = true
+    try {
+      if (isHost) {
+        const rows = await replicas.attempt(scope, async (request) => (await request('/tracks')).json() as Promise<ServerTrack[]>)
+        if (rows && scope === routeScope()) {
+          if (get().conn === 'offline') set({ conn:'local' })
+          backupUntil = Date.now() + 20000
+          set({ tracks: rows.filter(tr => tr.status !== 'deleted').map(toTrack) })
+          refold()
+        }
+        return
+      }
+      if (!dev || !await dev.canDownload(get().settings.wifiOnly)) return
+      await replicas.relay(scope, activeMesh, next => {
+        mesh.saveMesh(next)
+        if (next.clock) journal.observe(next.clock)
+        refold()
+      }, async (e, request) => {
+        if (!dev || scope !== routeScope()) return false
+        if (e.type === 'track.add') {
+          const track = meshTrack(e, 0)
+          const src = dev.localSrc(e.key)
+          if (!src) return false
+          const blob = await fetch(src).then(r => r.blob())
+          if (await fingerprint(blob) !== track.hash || scope !== routeScope()) return false
+          const form = new FormData()
+          form.append('file', blob, track.fileName)
+          const uploaded = await (await request('/tracks', form)).json()
+          return uploaded.id === e.key
+        }
+        if (e.type === 'cover.set') {
+          const { hash, mime } = e.value as {hash:string;mime:string}
+          const src = dev.localImage('mesh:' + hash)
+          if (!src) return false
+          const data = await fetch(src).then(r => r.blob())
+          await request('/sync/assets/' + hash, data.slice(0, data.size, mime), 'PUT')
+        }
+        return true
+      })
+    } catch { /* primary receipts are the only ones that retire pending changes */ }
+    finally { relaying = false }
+  }
+  const refreshTrust = () => { void routesTick(true) }
+  const refreshTimer = window.setInterval(() => { if (!document.hidden) void routesTick() }, 15000)
+  window.addEventListener('musich-trust-refresh', refreshTrust)
+  window.addEventListener('online', refreshTrust)
+  onDispose(() => {
+    clearInterval(refreshTimer)
+    window.removeEventListener('musich-trust-refresh', refreshTrust)
+    window.removeEventListener('online', refreshTrust)
+  })
+
+  const tryReplica = (id: string) => {
+    const scope = routeScope()
+    if (replicaFailed === id || !scope || !replicas.routes(scope).length) return false
+    if (replicaBusy === id) return true
+    replicaBusy = id
+    audio?.pause()
+    if (audio) delete audio.dataset.id
+    const session = getToken()
+    void replicas.audioCopy(scope,id).then(blob => {
+      if (replicaBusy !== id) return
+      replicaBusy = ''
+      if (session !== getToken() || routeScope() !== scope || get().currentId !== id || !get().playing) return
+      if (blob) {
+        if (temporary) URL.revokeObjectURL(temporary.url)
+        temporary = { id, url:URL.createObjectURL(blob) }
+        backupUntil = Date.now() + 20000
+        void routesTick()
+      } else replicaFailed = id
+      syncAudio()
+    })
+    return true
+  }
+
+  let audioRequest = 0
   const syncAudio = () => {
+    const request = ++audioRequest
+    const { currentId: id, playing, viewAs } = get()
+    if (!audio || !id || isHost || !dev?.isLocal(id) || viewAs || leavingAccount || foreignData() ||
+        (audio.dataset.id === id && (!playing || !audio.paused))) return applyAudio()
+    // Проводник меняет папку без уведомления приложения. Проверяем до назначения src,
+    // чтобы WebView не пытался открыть исчезнувший файл вместо сетевого источника.
+    if (audio.dataset.id !== id) audio.pause()
+    void checkDownloaded({ track: id }).then(() => {
+      if (request === audioRequest && get().currentId === id && !leavingAccount) applyAudio()
+    })
+  }
+
+  // Подгоняем <audio> под стейт: нужный файл, позиция, играть или стоять
+  const applyAudio = () => {
     if (!audio) return
     const { currentId, tracks, playing, position } = get()
+    if (live && (live.id !== currentId || !playing)) stopLive()
+    if (temporary && temporary.id !== currentId) {
+      URL.revokeObjectURL(temporary.url)
+      temporary = undefined
+    }
+    if (listeningFor && (listeningFor !== currentId || !playing)) {
+      clearTimeout(peerTimer)
+      listeningFor = undefined
+    }
+    if (currentId !== failedServer) failedServer = ''
+    if (currentId !== replicaFailed || !playing) replicaFailed = ''
+    if (currentId !== replicaBusy || !playing) replicaBusy = ''
+    if (currentId !== failedPeer) failedPeer = ''
     const cur = tracks.find((t) => t.id === currentId)
     if (!cur?.file) {
       audio.pause()
@@ -1097,16 +1567,35 @@ export const useStore = create<State>((set, get) => {
       delete audio.dataset.id
       return
     }
+    if (audio.dataset.id === cur.id && audio.dataset.origin === 'local' && dev?.localSrc(cur.id) !== audio.src)
+      delete audio.dataset.id
     if (audio.dataset.id !== cur.id) {
       // на телефоне скачанный трек играет из файла, остальное — потоком с сервера (если он на связи)
-      const file = dev?.localSrc(cur.id)
-      if (!file && !isHost && get().conn !== 'online') {
+      const local = dev?.localSrc(cur.id)
+      const file = local ?? (temporary?.id === cur.id ? temporary.url : live?.url)
+      if (!file && !isHost && playing && failedPeer !== cur.id && !held() &&
+          (!downloading.has(cur.id) || get().conn !== 'online' || failedServer === cur.id) &&
+          (peerAvailable(cur.id) || ((get().conn !== 'online' || failedServer === cur.id) &&
+            activeMesh() && mesh.links(activeMesh()!.library).some((l) => connected(l.id))))) {
+        audio.pause()
+        delete audio.dataset.id
+        if (listeningFor !== cur.id) {
+          listeningFor = cur.id
+          resetPeerTimer(cur.id)
+          window.dispatchEvent(new Event('musich-mesh-sync'))
+        }
+        return
+      }
+      if (!file && (get().conn !== 'online' || failedServer === cur.id || backupUntil > Date.now()) && playing && tryReplica(cur.id)) return
+      if (!file && ((!isHost && get().conn !== 'online') || failedServer === cur.id)) {
         audio.pause()
         set({ playing: false })
         get().toast(t('dev.notDownloaded'))
         return
       }
       audio.src = file ?? streamUrl(cur.id, cur.hash)
+      audio.dataset.origin = local ? 'local' : file && file === live?.url ? 'peer' : file ? 'file' : 'server'
+      if (!file && heard.id === cur.id) heard.cacheRequested = false
       // следующий трек сервер пережмёт заранее — переход не будет ждать
       const nextId = upcoming(get(), 1)[0]
       const nextT = nextId ? get().tracks.find((x) => x.id === nextId) : undefined
@@ -1122,18 +1611,27 @@ export const useStore = create<State>((set, get) => {
         applyEq()
       }
       if (eq?.ctx.state === 'suspended') eq.ctx.resume()
-      audio.play().catch(() => set({ playing: false }))
+      const requested = cur.id
+      const player = audio
+      const request = audioRequest
+      player.play().catch(() => {
+        if (request === audioRequest && player === audio && player.dataset.id === requested && get().currentId === requested) set({ playing: false })
+      })
     } else {
       audio.pause()
       stopTail()
     }
   }
 
-  // без сети на телефоне по очереди идёт только скачанное
-  const order = () => {
-    const ids = playOrder(get())
-    // добавленное на телефоне, но ещё не отправленное, тоже лежит здесь
-    return !isHost && get().conn !== 'online' ? ids.filter((id) => dev?.isLocal(id) || isPendingId(id)) : ids
+  // Собираем доступные копии один раз на обновление узлов, не читаем журнал для каждой строки.
+  const refreshCopies = () => {
+    const state = activeMesh()
+    const ids = new Set<string>()
+    if (state) for (const link of mesh.links(state.library)) {
+      if (connected(link.id)) peerInfo(link.id)?.ids.forEach((id) => ids.add(id))
+    }
+    const old = get().peerCopies
+    if (ids.size !== old.size || [...ids].some((id) => !old.has(id))) set({ peerCopies: ids })
   }
 
   // Трек ещё не на сервере — лайк, плейлист, правка подождут, пока он отправится
@@ -1226,6 +1724,10 @@ export const useStore = create<State>((set, get) => {
   }
 
   setUnauthorizedHandler((code) => {
+    if (get().conn === 'online') {
+      const current = meshState()
+      if (current) mesh.setLinks(current.library, [])
+    }
     if (get().conn === 'online') signedOut(code === 'setup_required' ? 'setup' : 'login')
   })
 
@@ -1242,7 +1744,7 @@ export const useStore = create<State>((set, get) => {
       upNext: keep(s.upNext),
       history: keep(s.history),
       // «случайно» включили ещё до того, как порядок стал храниться, — перемешиваем один раз сейчас
-      shuffleOrder: s.shuffle ? (s.shuffleOrder ? keep(s.shuffleOrder) : shuffled(playOrder({ ...s, shuffle: false }), s.currentId)) : null,
+      shuffleOrder: s.shuffle ? (s.shuffleOrder ? keep(s.shuffleOrder) : mixedOrder(s, s.currentId)) : null,
       ...(gone ? { currentId: null, playing: false, position: 0 } : {}),
     })
     if (gone) syncAudio()
@@ -1300,6 +1802,7 @@ export const useStore = create<State>((set, get) => {
     if (!me) return
     const prev = ls.get(MIRROR_USER)
     if (prev && prev !== me) {
+      clearChoices()
       await d.resetMirror(d.savedServer() || getApiBase())
       tombs.clear()
       saveTombs()
@@ -1315,7 +1818,9 @@ export const useStore = create<State>((set, get) => {
   // Отправку, которую сервер не принял (409, 413… — не 415), сутки не повторяем, файл не трогаем. Помним на диске:
   // иначе каждый запуск грузил бы тот же файл заново. Пока трек не на сервере, его события и прослушивания ждут,
   // а остальные уходят мимо них (journal.deferBlocked, очередь прослушиваний)
-  const REJECTED_KEY = 'musich-up-rejected'
+  const REJECTED_KEY = 'musich-up-rejected-v2'
+  const decisions = new Map<string, { id: string; restore: boolean }>()
+  const clearChoices = () => { resetImports(); decisions.clear() }
   const rejectedAll = (): Record<string, number> => {
     try {
       const v = JSON.parse(localStorage.getItem(REJECTED_KEY) ?? '{}') as unknown
@@ -1325,7 +1830,7 @@ export const useStore = create<State>((set, get) => {
     }
   }
   const rejectedUp = {
-    has: (id: string) => Date.now() - (rejectedAll()[id] ?? 0) < 24 * 3600_000,
+    has: (id: string) => useImportChoice.getState().rows.some(r => r.key === id) || Date.now() - (rejectedAll()[id] ?? 0) < 24 * 3600_000,
     add: (id: string) => {
       const waiting = new Set(dev?.outbox().map((o) => o.id))
       const keep = Object.fromEntries(Object.entries(rejectedAll()).filter(([k]) => waiting.has(k)))
@@ -1364,12 +1869,49 @@ export const useStore = create<State>((set, get) => {
     if (deferredPl.size) deferTimer = setTimeout(applyDeferred, wait + 50)
   }
   const applyChanges = (ch: Changes) => {
+    if (ch.mesh) acceptSnapshot(ch)
+    const localState = ch.mesh && meshV2()
+    if (localState && (ch.tracks.length || ch.mesh?.trashIds)) {
+      const serverBin = ch.mesh?.trashIds && new Set(ch.mesh.trashIds)
+      const pendingDeletes = meshInventory().removed
+      const trash = { ...localState.trash }
+      let dirty = false
+      if (serverBin) for (const id of Object.keys(trash)) {
+        if (serverBin.has(id) || pendingDeletes.has(id)) continue
+        delete trash[id]
+        dirty = true
+      }
+      for (const track of ch.tracks) {
+        const row = dev?.mirrorTrack(track.id)
+        if (row && (!serverBin || serverBin.has(track.id)) && track.status === 'deleted' && !track.unlinked && !track.replacedBy && !trash[track.id]) {
+          const deletion = [...localState.events].reverse().find((e) => e.key === track.id && e.type === 'track.delete')
+          trash[track.id] = { row, at: track.trashedAt ?? deletion?.hlc.split('/')[0] ?? new Date().toISOString() }
+          dirty = true
+        } else if (track.status === 'available' && trash[track.id] && !meshInventory().removed.has(track.id)) {
+          delete trash[track.id]
+          dirty = true
+        }
+      }
+      if (dirty) mesh.saveMesh({ ...localState, trash })
+    }
+    if (isHost) for (const row of ch.tracks) {
+      if (row.status === 'deleted') serverOrder.delete(row.id)
+      else if (row.libraryOrder != null) serverOrder.set(row.id, row.libraryOrder)
+    }
     // сервер сам сказал «трека больше нет» — только такие файлы потом убираем с телефона (см. runSync)
-    for (const x of ch.tracks) if (x.status === 'deleted') tombs.add(x.id)
-    if (ch.tracks.some((x) => x.status === 'deleted')) saveTombs()
+    for (const x of ch.tracks) {
+      // Отключение папки на сервере не разрешает стирать копию на другом устройстве.
+      if (x.status === 'deleted' && !x.unlinked) tombs.add(x.id)
+      else tombs.delete(x.id)
+    }
+    if (ch.tracks.length) saveTombs()
     if (getApiBase()) dev?.mergeIntoMirror(dev.savedServer() || getApiBase(), ch)
     cursor = ch.cursor
-    if (!ch.tracks.length && !ch.playlists.length && !ch.covers.length) return // ничего нового — не перерисовываем
+    if (!ch.tracks.length && !ch.playlists.length && !ch.covers.length) {
+      if (ch.mesh && (projectedOrder || projectedLikes.size || projectedFields.size || projectedPlaylists.size || projectedCovers.size || hiddenTracks.size)) refold()
+      if (ch.mesh && meshState()?.events.some((e) => e.node.startsWith('mesh-') && e.n > (ch.mesh!.vector[e.node] ?? 0))) scheduleSync()
+      return
+    }
     const tracks = new Map(get().tracks.map((t) => [t.id, t]))
     // во время скана новые треки копим и показываем разом — но только если библиотека уже на экране.
     // Первая загрузка (страница открыта, пока сервер сканирует) — показываем всё сразу, иначе библиотека была пустой до конца скана
@@ -1409,6 +1951,7 @@ export const useStore = create<State>((set, get) => {
     })
     remapIds(renamed)
     refold()
+    if ((ch.mesh || isHost) && ch.tracks.length && migrations.get(lookupScope(get()))?.size) void migrateLocalChoices()
     scheduleSync()
   }
 
@@ -1425,7 +1968,8 @@ export const useStore = create<State>((set, get) => {
   const showOutbox = () => {
     if (!dev) return
     const have = new Set(get().tracks.map((x) => x.id))
-    const add = dev.outbox().filter((o) => !have.has(o.id)).map(outboxTrack)
+    let top = Math.min(1, ...get().tracks.map((track) => track.libraryOrder ?? 1))
+    const add = dev.outbox().filter((o) => !have.has(o.id)).map((item) => ({ ...outboxTrack(item), libraryOrder: --top }))
     if (add.length) set({ tracks: [...add, ...get().tracks].sort(newestFirst) })
     refold()
   }
@@ -1437,14 +1981,15 @@ export const useStore = create<State>((set, get) => {
     for (const job of jobs) {
       try {
         const item = await job()
-        set({ tracks: [outboxTrack(item), ...get().tracks] })
+        const top = Math.min(1, ...get().tracks.map((track) => track.libraryOrder ?? 1)) - 1
+        set({ tracks: [{ ...outboxTrack(item), libraryOrder: top }, ...get().tracks] })
         added++
       } catch (e) {
         get().toast(t('dev.addFail', { msg: e instanceof Error ? e.message : String(e) }), 'error')
       }
     }
     if (!added) return
-    void relocateNow() // своё добавленное — туда же, где вся музыка (по настройке «Где хранить»)
+    void relocateNow().then(() => window.dispatchEvent(new Event('musich-mesh-sync'))).catch(() => {})
     get().toast(get().standalone ? t('dev.addedSolo', { n: added }) : get().conn === 'online' ? t('dev.addedSending', { n: added }) : t('dev.addedLater', { n: added }), 'ok')
     updateSyncInfo()
     scheduleSync()
@@ -1467,37 +2012,35 @@ export const useStore = create<State>((set, get) => {
     setArtistSeparators(p.separators)
   }
 
-  // Веб тоже виден в «Экосистеме»: браузер регистрируется устройством и раз в минуту отмечается (что играет, как ходит).
-  // Номер браузера — свой у каждого адреса (домен и домашний — для браузера разные сайты)
-  const WEB_DEV = 'musich-web-device'
-  const WEB_HW = 'musich-web-hw'
-  let webTimer: ReturnType<typeof setInterval> | null = null
-  const webSeen = async () => {
-    if (!isHost || get().viewAs || get().conn !== 'online' || !get().power.visible) return
-    try {
-      let id = ls.get(WEB_DEV)
-      if (!id) {
-        let hw = ls.get(WEB_HW)
-        if (!hw) {
-          hw = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-          ls.set(WEB_HW, hw)
-        }
-        id = (await api<ServerDevice>('/devices', { method: 'POST', body: { name: browserName(), kind: 'desktop', hwId: hw } })).id
-        ls.set(WEB_DEV, id)
-      }
-      await api(`/devices/${id}/seen`, { method: 'POST', body: { info: await selfInfo() } }).catch((e) => {
-        if (e instanceof ApiError && e.status === 404) ls.set(WEB_DEV, '') // «забыли» на странице сервера — зарегистрируемся снова
-      })
-    } catch {
-      /* без отметки всё работает */
-    }
-  }
-
   // Всё сразу после входа
+  let migrationBusy = false
+  const migrations = new Map<string, Set<string>>()
+  const migrateLocalChoices = async () => {
+    if (migrationBusy || get().viewAs || get().mergePending || isLeaving() || leavingAccount) return
+    const scope = lookupScope(get())
+    migrationBusy = true
+    try {
+      const ids = migrations.get(scope) ?? await legacyDetails(scope)
+      migrations.set(scope, ids)
+      for (const id of ids) {
+        const current = () => scope === lookupScope(get()) && !get().mergePending && !leavingAccount && !isLeaving()
+          ? get().tracks.find(tr => tr.id === id) : undefined
+        if (!current() || isPendingId(id) || (dev && !get().standalone && !dev.mirrorTrack(id))) continue
+        try {
+          if (await migrateDetails(scope, id, current, patch => get().saveDetails(id, patch))) ids.delete(id)
+        } catch { /* Старая запись сохранена. Повторим после подключения. */ }
+      }
+    } finally { migrationBusy = false }
+  }
+  let librarySession = 0
+  let remoteRequest = 0
   const loadAll = async () => {
+    const session = librarySession
     if (!isHost && dev) await checkAccount(dev)
+    if (session !== librarySession) return
     // медиа-ключ для адресов аудио и обложек — параллельно с библиотекой (лишний круг по сети не ждём), но до того,
     // как адреса соберутся; старый сервер без него — по-старому
+    if (isHost) refreshTrust()
     const keyReady = mediaKeyFresh() ? Promise.resolve() : api<{ key: string; expiresAt: string }>('/auth/media-key').then(setMediaKey, () => {})
     // на телефоне библиотека уже открыта из кэша — забираем только то, что поменялось с того раза
     if (isHost || !get().tracks.length) {
@@ -1508,24 +2051,27 @@ export const useStore = create<State>((set, get) => {
       // библиотека из кэша открылась ещё до входа — адреса обложек собраны без ключа, и сервер отвечал 401 (серые квадраты).
       // После входа пересобираем их из того же кэша, дождавшись ключа
       await keyReady
+      if (session !== librarySession) return
       applyChanges(dev.mirrorChanges())
     }
     try {
       // в просмотре чужой библиотеки профиль — свой, прежний: чужой в «Аккаунт» не тянем
       const viewing = !!get().viewAs
-      const [ch, profile] = await Promise.all([api<Changes>(`/changes?since=${cursor}`), viewing ? null : api<Profile>('/profile'), keyReady])
+      const [ch, profile] = await Promise.all([fetchChanges(), viewing ? null : api<Profile>('/profile'), keyReady])
+      if (session !== librarySession) return
       applyChanges(ch)
       set({ libLoading: false }) // библиотека на экране — дальше подгружается остальное
       mirrorFresh = true
+      void migrateLocalChoices()
       if (profile) set({ account: { ...EMPTY_ACCOUNT, ...profile } })
       keepKnown()
       await Promise.all([loadFolders(), loadDevices(), loadActivity(), loadStats(), loadPrefs()])
+      if (session !== librarySession) return
       void get().loadRemote()
-      if (isHost) {
-        void webSeen()
-        webTimer ??= setInterval(() => void webSeen(), 60_000)
-      }
+      // Веб-вход больше не создаёт постоянного устройства.
+      if (isHost && !get().viewAs) void api('/auth/browser', { method: 'POST', body: { label: loginLabel() } }).catch(() => {})
     } catch (e) {
+      if (session !== librarySession) return
       get().toast(errorText(e), 'error')
     }
     if (get().libLoading) set({ libLoading: false })
@@ -1542,7 +2088,7 @@ export const useStore = create<State>((set, get) => {
   const poll = async () => {
     if (get().conn !== 'online' || !get().power.visible) return
     try {
-      applyChanges(await api<Changes>(`/changes?since=${cursor}`))
+      applyChanges(await fetchChanges())
       if (isHost || get().view === 'home' || get().view === 'sync') await Promise.all([loadDevices(), loadActivity(), loadStats()])
       failures = 0
       // дома ли мы теперь — раз в минуту (ноутбук мог прийти домой, а событие «сеть сменилась» не пришло)
@@ -1552,7 +2098,7 @@ export const useStore = create<State>((set, get) => {
       if (!(e instanceof ApiError) && ++failures >= 2) {
         stopPolling()
         // телефон без сети — не беда: остаётся библиотека с телефона, а сервер ищем дальше
-        set({ conn: !isHost && get().tracks.length ? 'local' : 'offline' })
+        set({ conn: (!isHost || replicas.routes(routeScope()).length > 0) && get().tracks.length ? 'local' : 'offline' })
         retryLater()
       }
     }
@@ -1590,6 +2136,7 @@ export const useStore = create<State>((set, get) => {
     if (p.visible && !was.visible) {
       // вернулись на экран: позицию — сразу (в фоне обновляли редко), новое с сервера — не дожидаясь круга
       if (audio) set({ position: audio.currentTime })
+      void checkDownloaded('shared')
       if (pollTimer) reload()
       else if (!isHost && (get().conn === 'local' || get().conn === 'offline')) void get().initConn()
     }
@@ -1604,19 +2151,24 @@ export const useStore = create<State>((set, get) => {
   // ---- где лежит музыка: переносим скачанное туда, куда велят настройки ----
   const relocateNow = async (announce = false) => {
     const d = dev
-    if (isHost || !d || !d.misplaced()) return
+    const cancelled = () => leavingAccount || isLeaving() || get().viewAs !== null
+    if (isHost || !d || cancelled() || !d.misplaced() || d.transferPaused()) return
     const moved = await d.relocate(
       // играющий и тот, что сейчас уходит на сервер, не трогаем — перенесутся в следующий раз
       (id) => get().currentId === id || uploadingNow.has(id),
       (done, total) => set({ storage: { ...get().storage, moving: done < total ? { done, total } : null } }),
+      cancelled,
     )
-    set({ storage: { ...get().storage, moving: null } })
-    if (announce && moved) get().toast(t('store.moved', { n: moved }), 'ok')
+    if (cancelled()) return
+    set({ storage: { ...get().storage, moving: null, transferPaused: d.transferPaused() } })
+    if (d.transferPaused()) get().toast(t('store.stalled'), 'error')
+    else if (announce && moved) get().toast(t('store.moved', { n: moved }), 'ok')
   }
 
   // настройки места — в стор; общая папка — один раз спросим разрешение читать музыку (подхватить после переустановки)
   const loadStorage = (d: DeviceModule) => {
-    set({ storage: { ...d.storagePrefs(), moving: null } })
+    void checkDownloaded('shared')
+    set({ storage: { ...d.storagePrefs(), moving: null, transferPaused: d.transferPaused() } })
     if (d.storageTarget() === 'shared' && !loadFlag('musich-asked-read')) {
       saveFlag('musich-asked-read', true)
       void d.requestRead()
@@ -1683,6 +2235,7 @@ export const useStore = create<State>((set, get) => {
   // Библиотека — свои файлы (Outbox) и скачанное раньше; лайки и плейлисты — из журнала. Сервер не ищем
   const enterStandalone = async (d: DeviceModule) => {
     stopPolling()
+    if (!mesh.loadMesh() && !d.savedServer() && !ls.get(MIRROR_USER)) mesh.standaloneMesh()
     const prof = d.loadProfile()
     set({ standalone: true, binding: false, account: { ...EMPTY_ACCOUNT, name: prof?.name ?? '', email: prof?.email ?? '', avatar: prof?.avatar } })
     if (!get().tracks.length) {
@@ -1697,16 +2250,20 @@ export const useStore = create<State>((set, get) => {
     }
     refold()
     set({ conn: 'local' })
+    void migrateLocalChoices()
+    window.dispatchEvent(new Event('musich-mesh-sync'))
   }
   // сервер привязан и вход выполнен: если на телефоне было своё — спрашиваем «Объединить»
   const finishBinding = () => {
     if (isHost || !get().standalone) return
-    const own = !!(dev?.outbox().length || journal.pending().length || dev?.loadProfile())
+    const own = !!(dev?.outbox().length || journal.pending().length || dev?.loadProfile() || mesh.loadMesh()?.events.length)
     saveFlag(MERGE_KEY, own)
     set({ standalone: false, binding: false, mergePending: own })
   }
   // забыть сервер: вход, устройство, адрес. Всё своё (файлы, журнал, скачанное) остаётся на телефоне
   const forgetServer = (d: DeviceModule) => {
+    clearChoices()
+    verifiedLibrary = ''
     stopPolling()
     setToken(null)
     d.saveServer(null)
@@ -1751,6 +2308,7 @@ export const useStore = create<State>((set, get) => {
       const hwId = await d.hardwareId()
       const created = await api<ServerDevice>('/devices', {
         method: 'POST',
+        timeout: 8000,
         body: { name: await d.deviceName(), kind: import.meta.env.VITE_PLATFORM === 'desktop' ? 'laptop' : 'phone', ...(hwId ? { hwId } : {}), ...(known ? { id: known } : {}) },
       })
       d.saveDeviceId(created.id)
@@ -1781,16 +2339,7 @@ export const useStore = create<State>((set, get) => {
     const cur = s.currentId ? s.tracks.find((x) => x.id === s.currentId) : undefined
     const playing = s.playing && cur ? `${cur.artist} — ${cur.title}`.slice(0, 300) : undefined
     const base = { version: __APP_VERSION__, ...(playing ? { playing } : {}) }
-    if (isHost || !dev) {
-      let tracks: number | undefined
-      try {
-        tracks = (await (await caches.open('musich-audio-v1')).keys()).length // треки в памяти браузера (public/sw.js)
-      } catch {
-        /* без кэша (http, старый браузер) */
-      }
-      const home = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost$|127\.)|\.local$/.test(location.hostname)
-      return { ...base, client: 'web', route: home ? 'home' : 'domain', ...(tracks !== undefined ? { tracks } : {}) }
-    }
+    if (!dev) return base
     const local = s.tracks.filter((x) => x.status === 'synced')
     const st = await dev.storageInfo().catch(() => null)
     const server = dev.savedServer() ?? ''
@@ -1815,15 +2364,54 @@ export const useStore = create<State>((set, get) => {
     }
     void get().checkSync(true)
   }
+  let checkingFolder = false
+  const checkDownloaded = async (scope: 'shared' | { track: string }) => {
+    if (!dev || leavingAccount || get().viewAs || foreignData()) return
+    if (scope === 'shared') {
+      if (checkingFolder || get().syncInfo.checking) return
+      checkingFolder = true
+    }
+    try {
+      const { broken } = await dev.verifyLocal(scope)
+      if (!broken || leavingAccount || get().viewAs || foreignData()) return
+      if (scope === 'shared') set({ tracks: get().tracks.map((x) => ({ ...x, status: statusOf(x.id) })) })
+      else refreshTrack(scope.track)
+      updateSyncInfo()
+      scheduleSync()
+      if (scope === 'shared' && meshV2()) window.dispatchEvent(new Event('musich-mesh-sync'))
+    } catch {
+      // Ошибка проверки не должна блокировать запуск плеера.
+    } finally {
+      if (scope === 'shared') checkingFolder = false
+    }
+  }
+  let lastInventory = ''
   const markSeen = async (done = false) => {
     const id = dev?.savedDeviceId()
     if (!id) return registerDevice()
     const { up, down } = updateSyncInfo(done)
     const info = await selfInfo()
+    // Состав меняется реже счётчиков. Старые серверы игнорируют необязательное поле.
+    if (get().viewAs || leavingAccount || foreignData() || get().mergePending || id !== dev?.savedDeviceId()) return
+    const node = meshState()?.node
+    const ids = get().tracks.filter((x) => x.status === 'synced' && /^[a-f0-9]{16}$/.test(x.id)).map((x) => x.id).sort()
+    const signature = [dev.savedNode(), get().me?.id, id, node, ids.join('')].join(':')
+    const library = signature === lastInventory || ids.length > 100000 ? undefined : { node, ids }
     // устройство «забыли» на странице сервера — регистрируемся заново
-    await api(`/devices/${id}/seen`, { method: 'POST', body: { pendingUp: up, pendingDown: down, synced: done && !up && !down, info } }).catch(async (e) => {
-      if (e instanceof ApiError && e.status === 404) await registerDevice()
-    })
+    await api(`/devices/${id}/seen`, { method: 'POST', body: { pendingUp: up, pendingDown: down, synced: done && !up && !down, info, library } })
+      .then(() => {
+        if (library) {
+          refreshTrust()
+          lastInventory = signature
+          window.dispatchEvent(new Event('musich-mesh-reported'))
+        }
+      })
+      .catch(async (e) => {
+        if (e instanceof ApiError && e.status === 404) {
+          lastInventory = ''
+          await registerDevice()
+        }
+      })
   }
 
   // прогресс загрузки приходит десятки раз в секунду — список трогаем не чаще ~3 раз в секунду на трек
@@ -1845,25 +2433,201 @@ export const useStore = create<State>((set, get) => {
 
   // что держать на телефоне: всё (если включено) или избранное, плейлисты «держать на устройстве» и скачанное руками;
   // удалённое «только здесь» само не возвращаем
-  const wantedIds = () => {
-    const d = dev!
+  const keepIds = () => {
     const s = get()
-    const want = new Set<string>()
+    const want = s.settings.autoDownload ? new Set<string>() : dev!.pinned()
     if (s.settings.autoDownload) for (const t of s.tracks) want.add(t.id)
     else {
-      if (s.likedOffline) for (const t of s.tracks) if (t.liked) want.add(t.id)
+      if (s.likedOffline && !s.settings.manualOnly) for (const t of s.tracks) if (t.liked) want.add(t.id)
       for (const p of s.playlists) if (p.keepOffline) for (const id of p.trackIds) want.add(id)
       // альбомы и артисты, отмеченные «Кэшировать»
       if (s.keepScopes.album.length || s.keepScopes.artist.length) {
         const albums = new Set(s.keepScopes.album)
         for (const t of s.tracks) if (albums.has(t.album) || s.keepScopes.artist.some((a) => hasArtist(t, a))) want.add(t.id)
       }
-      for (const id of d.pinned()) want.add(id)
     }
+    return want
+  }
+  const wantedIds = () => {
+    const d = dev!
+    const want = keepIds()
     const ex = d.excluded()
-    // скачанный трек, который на сервере прошили (другой отпечаток), качаем заново — id у него прежний
-    const stale = (id: string) => d.isLocal(id) && d.localHash(id) !== (d.mirrorTrack(id)?.hash ?? id)
+    // скачанный трек качаем заново, только если на сервере поменялись звук или обложка. Правка одних тегов (номер при
+    // перестановке, название) меняет отпечаток файла, но не версию звука — скачанная копия остаётся, трафик не тратим
+    const stale = (id: string) => {
+      if (!d.isLocal(id)) return false
+      const st = d.mirrorTrack(id)
+      const have = d.localHash(id)
+      return have !== (st?.mediaHash ?? st?.hash ?? id) && have !== (st?.hash ?? id)
+    }
     return [...want].filter((id) => !ex.has(id) && (!d.isLocal(id) || stale(id)) && !!d.mirrorTrack(id))
+  }
+
+  let inventoryState: mesh.MeshState | null = null
+  let localInventory = inventory([])
+  const meshInventory = () => {
+    const state = meshV2()
+    if (state !== inventoryState) {
+      localInventory = inventory(state ? mesh.projectedMesh(state) : [])
+      inventoryState = state
+    }
+    return localInventory
+  }
+  const peerFiles = (d: DeviceModule) => meshFiles(d, {
+    active: () => !!activeMesh() && !held(),
+    priority: () => listeningFor,
+    progress: (asset, bytes, offset) => {
+      if (asset.key !== listeningFor || get().currentId !== asset.key || !get().playing) return
+      resetPeerTimer(asset.key)
+      if (!offset && asset.track?.format === 'mp3' && !get().position) {
+        stopLive()
+        live = meshAudio(asset.key, asset.track.duration, waitForFile)
+        if (live) syncAudio()
+      }
+      live?.append(bytes, offset)
+    },
+    invalid: (asset) => { if (live?.id === asset.key) stopLive() },
+    source: (w) => {
+      if (/^[0-9a-f]{16}$/.test(w.key)) {
+        const row = d.mirrorTrack(w.key) ?? meshInventory().added.get(w.key)
+        if (row && (row.hash === w.hash || row.mediaHash === w.hash) && get().tracks.some((x) => x.id === w.key))
+          return d.localSrc(w.key)
+      } else if (meshInventory().covers.get(w.key)?.hash === w.hash ||
+        meshV2()?.events.some((e) => e.key === w.key && e.type === 'cover.set' && (e.value as {hash:string}).hash === w.hash))
+        return d.localImage('mesh:' + w.hash) ?? d.localImage(w.key + ':' +
+          d.mirrorChanges().covers.find((x) => coverKey(x.kind, x.key) === w.key)?.seq)
+    },
+    needs: () => {
+      const { added, covers, removed } = meshInventory()
+      const images = [...covers].flatMap(([key, img]) => img && !d.localImage('mesh:' + img.hash) ? [{ key, ...img }] : [])
+      const want = keepIds()
+      const limit = get().settings.storageLimitGb * 1024 ** 3
+      const used = d.usedBytes()
+      const excluded = d.excluded()
+      const s = get()
+      if (s.settings.autoDownload) for (const id of added.keys()) want.add(id)
+      const audio = [...want].flatMap((key) => {
+        const track = d.mirrorTrack(key) ?? added.get(key)
+        if (!track || d.isLocal(key) || downloading.has(key) || removed.has(key) || excluded.has(key) || (limit && used + track.size > limit)) return []
+        return [{ key, hash: track.hash ?? key, track }]
+      })
+      if (listeningFor && !removed.has(listeningFor) && !d.isLocal(listeningFor)) {
+        const key = listeningFor
+        const track = d.mirrorTrack(key) ?? added.get(key)
+        const room = !limit || (track && used + track.size <= limit)
+        if (track && !downloading.has(key)) return [{
+          key, hash: track.hash ?? key, track,
+          transient: !room || excluded.has(key) || !(want.has(key) || s.settings.cacheWhilePlaying),
+        }, ...images, ...audio.filter((item) => item.key !== key)]
+      }
+      return [...images, ...audio]
+    },
+    done: (asset, url) => {
+      if (asset.key === listeningFor) {
+        listeningFor = undefined
+        clearTimeout(peerTimer)
+        if (url) temporary = { id: asset.key, url }
+        live?.finish()
+        if (get().currentId === asset.key) syncAudio()
+      } else if (asset.transient && url) URL.revokeObjectURL(url)
+      if (asset.track) refreshTrack(asset.key)
+      refold()
+      updateSyncInfo()
+      scheduleSync()
+    },
+  })
+
+  const releaseCopy = async (id: string) => {
+    const d = dev
+    if (!d || !d.isLocal(id) || get().viewAs || isLeaving() || leavingAccount) return false
+    const state = meshV2()
+    const row = d.mirrorTrack(id)
+    const peers = state && mesh.links(state.library).some((link) => connected(link.id))
+    return removeSafely(id, async () => {
+      if (!row || get().conn !== 'online' || get().standalone || foreignData()) return false
+      return serverHasCopy(row.hash ?? id, row.size).catch(() => false)
+    }, !!peers, async () => {
+      if (meshV2()?.node !== state?.node || isLeaving() || leavingAccount || get().viewAs || !d.isLocal(id)) throw new Error(t('mesh.error'))
+      await d.removeLocal(id, true)
+      updateSyncInfo()
+    })
+  }
+
+  // Файл уже скопирован приложением в Outbox. До первого обмена присваиваем тот же id,
+  // который даст сервер. Оригинал на устройстве пользователя не меняется.
+  let preparing = false
+  let repaired = ''
+  let repairing = false
+  const recoverHistory = async (initial: mesh.MeshState) => {
+    if ((initial.server ?? initial.library) !== verifiedLibrary || repaired === verifiedLibrary || get().conn !== 'online') return
+    const hello = await api<{ node: string; user: string; vector: mesh.Vector }>('/sync/hello')
+    if ((initial.server ?? initial.library) !== hello.node + ':' + hello.user) return
+    const have = mesh.contiguous(initial)
+    const vector = { ...hello.vector }
+    for (const key of Object.keys(vector)) {
+      if (key === hello.node) vector[key] = have['srv-' + key] ?? 0
+      if (key.startsWith('mesh-')) vector[key] = have[key] ?? 0
+    }
+    while (Object.entries(hello.vector).some(([key, n]) => vector[key] < n)) {
+      if (activeMesh()?.library !== initial.library || get().conn !== 'online') return
+      const { events } = await api<{ events: journal.JournalEvent[] }>('/sync/pull', { method: 'POST', body: { vector, limit: 300 } })
+      const current = activeMesh()
+      if (current?.library !== initial.library || !events.length) return
+      const native = events.filter((e) => e.node === hello.node)
+      const snapshot = mesh.relaySnapshot(current, hello.node, current.confirmed['srv-' + hello.node] ?? 0, native)
+      const updated = mesh.relayPeers(snapshot, events)
+      if (updated !== current) mesh.saveMesh(updated)
+      for (const e of events) vector[e.node] = e.n
+    }
+    repaired = initial.server ?? initial.library
+  }
+  const prepareMesh = async () => {
+    const d = dev
+    await expireBin()
+    const initial = activeMesh()
+    if (!d || preparing || syncing || initial?.version !== 2 ||
+        (!initial.library.startsWith('local:') && !mesh.links(initial.library).length)) return
+    preparing = true
+    try {
+      // Недоступный сервер не должен задерживать прямой обмен в домашней сети.
+      if (!repairing) {
+        repairing = true
+        void recoverHistory(initial).catch(() => {}).finally(() => { repairing = false })
+      }
+      // При доступном сервере сначала проверяем историю файла, включая старые отпечатки.
+      for (const item of get().conn === 'online' && !get().standalone ? [] : d.outbox()) {
+        if (get().storage.moving || uploadingNow.has(item.id)) break
+        const file = await d.outboxFile(item)
+        const hash = await fingerprint(file)
+        const id = initial.salted ? await fingerprint(new Blob([initial.library.split(':')[1] + ':' + hash])) : hash
+        const state = activeMesh()
+        if (state?.library !== initial.library || !d.outbox().some((o) => o.id === item.id)) break
+        if (d.isLocal(id) || d.mirrorTrack(id) || tombs.has(id) || state.trash?.[id] || rejectedUp.has(item.id) || decisions.has(item.id)) continue
+        const format = item.name.split('.').pop()!.toLowerCase()
+        const value = { hash, format, title: item.title, artist: item.artist, album: item.album, size: item.size,
+          duration: item.duration, fileName: item.name, addedAt: item.addedAt }
+        if (!meshInventory().added.has(id) && !commitMesh(state, [{ type: 'track.add', key: id, field: '', value }])) continue
+        const row = meshInventory().added.get(id)!
+        await d.settleOutbox(item, row)
+        applyRenamed([{ track: row, previousId: item.id }])
+        refold()
+      }
+      const state = activeMesh()
+      if (state?.library === initial.library) {
+        const batch = journal.sendable()
+        if (batch.length && commitMesh(state, batch)) {
+          journal.dropUpTo(batch[batch.length - 1].n)
+          journal.renumber()
+          refold()
+        }
+        const plays = d.queuedPlays()
+        const stable = plays.filter((p) => !isPendingId(p.trackId))
+        const current = activeMesh()
+        if (stable.length && current?.library === initial.library && commitMesh(current,
+          stable.map((p) => ({ type: 'play', field: 'play', key: p.trackId, value: { at: p.at } }))))
+          d.clearPlays(plays.length, plays.filter((p) => isPendingId(p.trackId)))
+      }
+    } finally { preparing = false }
   }
 
   let syncTimer: ReturnType<typeof setTimeout> | null = null
@@ -1873,17 +2637,20 @@ export const useStore = create<State>((set, get) => {
   let mirrorFresh = false
   // выход из аккаунта: синхронизация больше ничего не начинает (и runSync-у есть где остановиться)
   let leavingAccount = false
+  const playbackDownloads = new Set<string>()
   const paused = () => leavingAccount || get().syncInfo.paused
   /** Перед выходом из аккаунта: остановить синхронизацию и дождаться, пока текущий проход допишет своё —
    *  иначе он записал бы библиотеку и скачанное уже после того, как записи аккаунта убраны (и они достались бы следующему) */
   const quiesceSync = async () => {
+    clearChoices()
     leavingAccount = true
+    playbackDownloads.clear()
     stopPolling()
     if (syncTimer) {
       clearTimeout(syncTimer)
       syncTimer = null
     }
-    for (let i = 0; syncing && i < 150; i++) await new Promise((r) => setTimeout(r, 100))
+    for (let i = 0; (syncing || preparing) && i < 150; i++) await new Promise((r) => setTimeout(r, 100))
   }
   const scheduleSync = () => {
     if (isHost || syncTimer || paused()) return
@@ -1897,6 +2664,9 @@ export const useStore = create<State>((set, get) => {
   const runSync = async () => {
     const d = dev
     if (!d || get().conn !== 'online' || paused() || get().standalone || get().mergePending) return
+    if (preparing) return scheduleSync()
+    await prepareMesh().catch(() => {})
+    if (paused() || get().conn !== 'online') return
     if (syncing) {
       syncAgain = true
       return
@@ -1911,26 +2681,53 @@ export const useStore = create<State>((set, get) => {
       for (const item of foreignData() ? [] : d.outbox()) {
         if (rejectedUp.has(item.id)) continue
         if (paused() || held() || get().conn !== 'online' || !(await d.canDownload(get().settings.wifiOnly))) break
+        const decision = decisions.get(item.id)
+        const owner = get().me?.id
+        const base = getApiBase()
+        const current = () => get().me?.id === owner && getApiBase() === base && !leavingAccount && !foreignData()
         uploadingNow.set(item.id, 0)
         refreshTrack(item.id)
         try {
-          const st = await uploadTrack(await d.outboxFile(item), (p) => {
-            uploadingNow.set(item.id, p)
-            refreshProgress(item.id)
-          })
+          const st = decision?.restore
+            ? await api<ServerTrack>('/trash/' + decision.id + '/restore', { method: 'POST' })
+            : await uploadTrack(await d.outboxFile(item), (p) => {
+              uploadingNow.set(item.id, p)
+              refreshProgress(item.id)
+            }, { fresh: decision?.id })
+          decisions.delete(item.id)
+          if (!current()) {
+            uploadingNow.delete(item.id)
+            break
+          }
           if (cancelledUp.delete(item.id)) {
             uploadingNow.delete(item.id)
             if (uploadCreated.has(st)) await api(`/tracks/${st.id}`, { method: 'DELETE' }).catch(() => {})
             continue
           }
-          await d.settleOutbox(item, st)
+          if (decision?.restore) {
+            // В корзине другая версия файла. Не выдаём исходник за её локальную копию.
+            d.pin([st.id])
+            await d.dropOutbox(item.id)
+          } else await d.settleOutbox(item, st)
           uploadingNow.delete(item.id)
           // у трека теперь серверный id: меняем его везде — в списке, очереди, «сейчас играет»
           applyRenamed([{ track: st, previousId: item.id }])
           sentUp++
         } catch (e) {
           uploadingNow.delete(item.id)
-          if (e instanceof ApiError && e.status === 415) {
+          if (e instanceof ApiError && e.deleted && current() && d.outbox().some(o => o.id === item.id)) {
+            const previous = e.deleted
+            decisions.delete(item.id)
+            offerImport({ key: item.id, name: item.name, previous, answer: action => {
+              if (action === 'cancel' || !current() || !d.outbox().some(o => o.id === item.id)) return
+              decisions.set(item.id, { id: previous.id, restore: action === 'restore' })
+              void runSync()
+            } })
+            refreshTrack(item.id)
+          } else if (decision?.restore && e instanceof ApiError && e.status === 404) {
+            decisions.delete(item.id)
+            syncAgain = true
+          } else if (e instanceof ApiError && e.status === 415) {
             // не аудио — такой файл сервер не примет никогда: снимаем с очереди и говорим почему
             await d.dropOutbox(item.id)
             set({ tracks: get().tracks.filter((x) => x.id !== item.id) })
@@ -1989,11 +2786,13 @@ export const useStore = create<State>((set, get) => {
       if (sent > waitPlays.length) d.clearPlays(sent, waitPlays)
       // лайки и плейлисты, сделанные без сервера, — следом за файлами (их id уже серверные)
       await pushJournal()
+      await pushMesh().catch(() => { /* очередь остаётся до следующего успешного обмена */ })
 
       // трека больше нет на сервере (удалили или переписали теги — у него новый id) — и на телефоне не держим
       if (mirrorFresh) {
+        const protectedTracks = meshInventory().added
         for (const id of Object.keys(d.localFiles())) {
-          if (!tombs.has(id) || d.mirrorTrack(id)) continue
+          if (!tombs.has(id) || d.mirrorTrack(id) || protectedTracks.has(id) || meshV2()?.trash?.[id]) continue
           await d.removeLocal(id, false)
           if (get().currentId === id && audio) delete audio.dataset.id
         }
@@ -2001,9 +2800,16 @@ export const useStore = create<State>((set, get) => {
 
       // качаем по три трека сразу: по одному большая часть времени уходила на паузы между запросами.
       // Пропала сеть (или не Wi‑Fi при «только по Wi‑Fi») — все три потока останавливаются, остальное — в следующий раз
-      const want = [...wantedIds()]
+      const want = wantedIds()
+      const requested = new Set(want)
+      const excluded = d.excluded()
+      for (const id of playbackDownloads) {
+        if (d.isLocal(id) || excluded.has(id) || !d.mirrorTrack(id)) playbackDownloads.delete(id)
+        else if (!requested.has(id)) want.push(id)
+      }
       let nextIdx = 0
       let stop = false
+      let bytesInProgress = 0
       const worker = async () => {
         while (!stop && nextIdx < want.length) {
           const id = want[nextIdx++]
@@ -2013,6 +2819,21 @@ export const useStore = create<State>((set, get) => {
             stop = true
             break
           }
+          // Пока плеер получает этот трек через Mesh, второй запрос на сервер не нужен.
+          if (id === listeningFor) continue
+          const automatic = !requested.has(id)
+          if (automatic) {
+            const { cacheWhilePlaying, storageLimitGb } = get().settings
+            if (!cacheWhilePlaying || !playbackDownloads.has(id) || d.excluded().has(id)) continue
+            if (storageLimitGb) {
+              const used = Object.values(d.localFiles()).reduce((bytes, file) => bytes + file.size, 0)
+              if (used + bytesInProgress + st.size > storageLimitGb * 1024 ** 3) {
+                playbackDownloads.delete(id)
+                continue
+              }
+            }
+          }
+          bytesInProgress += st.size
           downloading.set(id, 0)
           refreshTrack(id)
           try {
@@ -2020,11 +2841,18 @@ export const useStore = create<State>((set, get) => {
               downloading.set(id, p)
               refreshProgress(id)
             })
+            playbackDownloads.delete(id)
           } catch {
-            failed++
+            if (!automatic) failed++
           } finally {
+            bytesInProgress -= st.size
             downloading.delete(id)
             refreshTrack(id)
+            if (id === listeningFor && d.isLocal(id)) {
+              listeningFor = undefined
+              clearTimeout(peerTimer)
+              if (get().currentId === id && get().playing) syncAudio()
+            }
           }
         }
       }
@@ -2045,12 +2873,36 @@ export const useStore = create<State>((set, get) => {
     }
   }
 
+  const clearLibrarySession = () => {
+    librarySession++
+    remoteRequest++
+    remoteSyncing.clear()
+    pending.clear()
+    navStack = []
+    hostOrderPending.length = 0
+    hiddenTracks.clear()
+    projectedCovers.clear()
+    projectedPlaylists.clear()
+    projectedFields.clear()
+    projectedLikes.clear()
+    projectedOrder = false
+    serverOrder.clear()
+    cursor = 0
+  }
   const signedOut = (conn: Conn) => {
+    clearLibrarySession()
+    ownPlayer = null
     stopPolling()
+    playbackDownloads.clear()
     setToken(null)
     set({
       conn,
       view: get().ui.start,
+      remote: [], remoteList: null, plays: null,
+      history: [], queue: null, queueCursor: -1, queueAnchor: null, queueName: '',
+      shuffleOrder: null, upNext: [], position: 0, peerCopies: new Set<string>(),
+      scope: null, selected: [], playlistId: null, query: '', pickerIds: null,
+      renameId: null, coverEdit: null, fullPlayer: false,
       tokens: [],
       tracks: [],
       playlists: [],
@@ -2109,13 +2961,17 @@ export const useStore = create<State>((set, get) => {
   const switchLibrary = async (who: { id: string; name: string } | null) => {
     stopPolling()
     if (who && !get().viewAs) ownPlayer = Object.fromEntries(PLAYER_FIELDS.map((k) => [k, get()[k]])) as SavedPlayer
+    clearLibrarySession()
     setViewAs(who?.id ?? null)
     set({
-      viewAs: who,
+      viewAs: who, tracks: [], playlists: [], covers: {}, stats: null, activity: [], incoming: [], devices: [],
+      query: '', playlistId: null, coverEdit: null, renameId: null, pickerIds: null,
       playing: false,
       currentId: null,
       position: 0,
       queue: null,
+      queueCursor: -1,
+      peerCopies: new Set<string>(),
       upNext: [],
       history: [],
       queueAnchor: null,
@@ -2146,13 +3002,13 @@ export const useStore = create<State>((set, get) => {
     return min && t && t.duration >= min * 60 ? (resumeMap[id] ?? 0) : 0
   }
 
-  const goto = (id: string) => {
+  const goto = (id: string, remember = true) => {
     const { currentId, history } = get()
     set({
       currentId: id,
       position: resumeFrom(id),
       // сыгранное за сеанс — в окне очереди видно всё; храним последние 200
-      history: currentId && currentId !== id ? [...history.slice(-199), currentId] : history,
+      history: remember && currentId && currentId !== id ? [...history.slice(-199), currentId] : history,
     })
     syncAudio()
   }
@@ -2167,7 +3023,7 @@ export const useStore = create<State>((set, get) => {
     const keep = Math.min(50, Math.floor(s.tracks.length / 2))
     const recent = new Set([...(keep ? s.history.slice(-keep) : []), s.currentId])
     const offline = !isHost && s.conn !== 'online'
-    const pool = s.tracks.filter((t) => !recent.has(t.id) && (!offline || dev?.isLocal(t.id)))
+    const pool = s.tracks.filter((t) => !recent.has(t.id) && (!offline || dev?.isLocal(t.id) || peerAvailable(t.id) || replicaOnline()))
     if (!pool.length) return null
     const names = new Set(cur ? artistsOf(cur.artist).map((a) => a.toLowerCase()) : [])
     const same = pool.filter((t) => artistsOf(t.artist).some((a) => names.has(a.toLowerCase())))
@@ -2179,21 +3035,33 @@ export const useStore = create<State>((set, get) => {
   // auto — трек доиграл сам: в конце очереди — как в настройках (остановиться, сначала, радио); null — стоп
   // «Играть следующим» вставляет треки не из очереди: пока они играют, помним, на каком месте очереди остановились —
   // иначе после них очередь начиналась бы заново с первого трека
+  // Fold a manual request into both orders once it is consumed. Back and
+  // skipped rows then follow the same list as playback, including external tracks.
+  const materialize = (s: State, requested: string[]) => {
+    const normal = playOrder({ ...s, shuffle: false })
+    const pos = queuePosition(s)
+    const base = insertNext(normal, s.shuffle ? normal.indexOf(s.currentId ?? '') : pos, requested)
+    const active = s.shuffle ? insertNext(playOrder(s), pos, requested) : base
+    const used = new Set(requested)
+    set({ queue: base.order, shuffleOrder: s.shuffle ? active.order : null,
+      queueCursor: active.cursor, queueAnchor: null, upNext: s.upNext.filter(id => !used.has(id)) })
+  }
+  let previousMix: string[] = []
   const pickNext = (auto: boolean): string | null => {
     const s = get()
-    const [first, ...rest] = s.upNext.filter((id) => id !== s.currentId)
+    const first = s.upNext.find(id => id !== s.currentId && canPlay(s, id))
     if (first) {
-      // цепочка «Играть следующим» держит место, где была очередь до первой из них
-      const at = queueAt(s)
-      set({ upNext: rest, queueAnchor: at && order().includes(at) ? { at, for: first } : null })
+      materialize(s, [first])
+      set({ queueCursor: get().queueCursor + 1 })
       return first
     }
-    const ids = order()
+    const ids = playOrder(s)
     if (!ids.length) return null
-    let i = radio ? ids.indexOf(s.currentId ?? '') : ids.indexOf(queueAt(s) ?? '')
+    const i = radio ? ids.indexOf(s.currentId ?? '') : queuePosition(s)
+    const next = ids.findIndex((id, index) => index > i && canPlay(s, id))
     if (s.queueAnchor) set({ queueAnchor: null })
     // радио уже играет — продолжаем радио, даже если его трек есть в основном порядке («Все треки» — там вся библиотека)
-    if (auto && (i === ids.length - 1 || radio)) {
+    if (auto && (next < 0 || radio)) {
       const mode = get().settings.queueEnd
       if (mode === 'stop') return null
       if (mode === 'radio') {
@@ -2204,7 +3072,10 @@ export const useStore = create<State>((set, get) => {
         }
       }
     }
-    return ids[(i + 1) % ids.length]
+    const index = next >= 0 ? next : ids.findIndex((id) => canPlay(s, id))
+    if (index < 0) return null
+    set({ queueCursor: index })
+    return ids[index]
   }
 
   // Кроссфейд: за N секунд до конца следующий трек стартует в соседнем <audio>, а этот доигрывает и затихает
@@ -2221,6 +3092,43 @@ export const useStore = create<State>((set, get) => {
     startTail(old, (old.duration - old.currentTime) * 1000)
     startFadeIn(cf * 1000)
     goto(id)
+  }
+
+  const fallback = () => {
+    const id = get().currentId
+    if (!audio || !id || audio.dataset.origin !== 'server' || failedServer === id) return
+    const state = activeMesh()
+    if (!(state && mesh.links(state.library).some(l => connected(l.id))) && !replicas.routes(routeScope()).length) return
+    failedServer = id
+    delete audio.dataset.id
+    set({ playing: true, position: audio.currentTime || get().position })
+    syncAudio()
+  }
+  for (const player of players) {
+    const retry = (event: Event) => {
+      if (player !== audio || !player.dataset.id) return
+      if (player.dataset.origin === 'peer' && live) { event.stopImmediatePropagation(); waitForFile() }
+      else fallback()
+    }
+    let stall: ReturnType<typeof setTimeout> | undefined
+    const clear = () => clearTimeout(stall)
+    const stalled = () => {
+      clear()
+      if (player !== audio || !player.dataset.id || player.dataset.origin !== 'server') return
+      const id = player.dataset.id
+      stall = setTimeout(() => {
+        if (audio === player && player.dataset.id === id && get().playing && player.readyState < 3) fallback()
+      }, 7000)
+    }
+    player.addEventListener('stalled', stalled)
+    player.addEventListener('playing', clear)
+    player.addEventListener('error', retry)
+    onDispose(() => {
+      clear()
+      player.removeEventListener('stalled', stalled)
+      player.removeEventListener('playing', clear)
+      player.removeEventListener('error', retry)
+    })
   }
 
   return {
@@ -2285,6 +3193,8 @@ export const useStore = create<State>((set, get) => {
     radius: loadRadius(),
     settings: {
       autoDownload: !isHost && loadKeep().autoDownload,
+      cacheWhilePlaying: !isHost && !!loadKeep().cacheWhilePlaying,
+      manualOnly: !isHost && !!loadKeep().manualOnly,
       storageLimitGb: loadKeep().limitGb ?? 0,
       wifiOnly: isHost || loadKeep().wifiOnly,
       askOnDelete: !loadFlag('musich-no-ask-delete'),
@@ -2296,17 +3206,25 @@ export const useStore = create<State>((set, get) => {
     remote: [],
     remoteList: null,
     loadRemote: async () => {
+      const request = ++remoteRequest
       try {
         const load = async () => {
           const st = await api<IntegrationStatus[]>('/integrations')
+          if (request !== remoteRequest) return []
           const live = st.filter((x) => x.connected && x.syncedAt)
-          const remote = await Promise.all(
-            live.map(async (x) => ({ service: x.service, syncedAt: x.syncedAt!, canSync: !!x.canSync, data: await api<CompareResult>(`/integrations/${x.service}/compare`) })),
-          )
+          const results = await Promise.allSettled(live.map(async x => ({
+            service: x.service, syncedAt: x.syncedAt!, canSync: !!x.canSync,
+            data: await api<CompareResult>(`/integrations/${x.service}/compare`),
+          })))
+          if (request !== remoteRequest) return []
+          const cached = get().remote
+          const remote = results.flatMap((res, i) => res.status === 'fulfilled'
+            ? [res.value] : cached.filter(x => x.service === live[i].service))
           set({ remote })
           return live
         }
         const live = await load()
+        if (request !== remoteRequest) return
         // лайкнул в сервисе что-то новое — список старше получаса забираем заново сами (присланный вручную VK — не трогаем)
         const stale = live.filter((x) => x.canSync && !remoteSyncing.has(x.service) && Date.now() - Date.parse(x.syncedAt!) > 30 * 60_000)
         if (!stale.length) return
@@ -2314,7 +3232,7 @@ export const useStore = create<State>((set, get) => {
         await Promise.allSettled(stale.map((x) => api(`/integrations/${x.service}/sync`, { method: 'POST' }))).finally(() =>
           stale.forEach((x) => remoteSyncing.delete(x.service)),
         )
-        await load()
+        if (request === remoteRequest) await load()
       } catch {
         /* интеграции — не главное: без них просто нет раздела в сайдбаре */
       }
@@ -2332,6 +3250,8 @@ export const useStore = create<State>((set, get) => {
 
     currentId: null,
     queue: null,
+    queueCursor: -1,
+    peerCopies: new Set<string>(),
     queueName: '', // пусто = «Все треки» на языке интерфейса
     upNext: [],
     history: [],
@@ -2404,6 +3324,7 @@ export const useStore = create<State>((set, get) => {
     },
     power: { ...currentPower(), saving: savingOf(loadUi(), currentPower()) },
     rescanning: false,
+    refreshingTracks: false,
     musicFolders: [],
     conn: 'checking',
     standalone: false,
@@ -2439,13 +3360,62 @@ export const useStore = create<State>((set, get) => {
 
     initConn: async () => {
       // библиотека с телефона уже на экране — проверяем сервер, не пряча её
-      if (isHost ? get().conn !== 'offline' : get().conn !== 'local' && get().conn !== 'offline') set({ conn: 'checking' })
+      if (get().conn !== 'local' && get().conn !== 'offline') set({ conn: 'checking' })
       if (!isHost) {
         const d = await loadDevice()
         // кнопки шторки и наушников, «Назад», «Поделиться», сеть — один раз и ДО проверки сервера: раньше это стояло
         // после «сервер ещё не выбран» и на свежей установке так и не включалось (в шторке не было кнопок)
         if (!nativeHooked) {
           nativeHooked = true
+          window.addEventListener('musich-mesh-status', refreshCopies)
+          window.addEventListener('musich-mesh-links', refreshCopies)
+          const refreshTimer = window.setInterval(() => { if (get().peerCopies.size) refreshCopies() }, 15000)
+          onDispose(() => {
+            window.removeEventListener('musich-mesh-status', refreshCopies)
+            window.removeEventListener('musich-mesh-links', refreshCopies)
+            window.clearInterval(refreshTimer)
+          })
+          await mesh.openHistory().catch(() => get().toast(t('mesh.saveError'), 'error'))
+          const transfer = peerFiles(d)
+          let checkingBackground = false
+          const name = await d.deviceName()
+          const clean = setInterval(() => void expireBin().catch(() => {}), 3600000)
+          onDispose(() => clearInterval(clean))
+          void import('./lib/node/meshNetwork').then(({ startMesh }) => onDispose(startMesh({
+            current: activeMesh, wifi: d.onWifi, saving: () => get().power.saving,
+            backgroundPoll: () => {
+              void routesTick()
+              const state = activeMesh()
+              if (!state || get().standalone || !d.savedServer() || checkingBackground || syncing || held()) return
+              checkingBackground = true
+              void d.onWifi().then(async (ok) => {
+                if (!ok || activeMesh()?.library !== state.library) return
+                if (get().conn === 'local' || get().conn === 'offline') return get().initConn()
+                const changes = await fetchChanges()
+                if (activeMesh()?.library === state.library) applyChanges(changes)
+              }).catch(() => {}).finally(() => { checkingBackground = false })
+            },
+            prepare: prepareMesh,
+            files: async (peer, packet, reply) => {
+              if (!get().viewAs) {
+                try {
+                  const scope = reviewScope(get())
+                  if (packet.reviews) receiveDecisions(scope, packet.reviews)
+                  if (!packet.part && !packet.want && !reply.events.length) reply.reviews = reviewPage(scope, peer)
+                } catch { /* Local storage may be full. Keep syncing the music. */ }
+              }
+              const ids = get().tracks.filter((x) => d.isLocal(x.id)).map(x => x.id)
+              await presence(peer, packet, reply, name, ids, d.hasPhysicalCopy, { appVersion: __APP_VERSION__, kind: isDesktop ? 'laptop' : 'phone' })
+              await transfer(peer, packet, reply)
+            },
+            changed: (packet) => {
+              const plays = meshPlays(packet.events)
+              if (plays.length) set({ plays: d.mergePlays(plays) })
+              refold()
+              if (get().conn === 'offline' && get().tracks.length) set({ conn: 'local' })
+              scheduleSync()
+            },
+          })))
           // кнопки шторки, экрана блокировки и наушников
           void d.onMediaButtons({
             play: () => !get().playing && get().toggle(),
@@ -2456,6 +3426,7 @@ export const useStore = create<State>((set, get) => {
           })
           // «Назад»: окна → большой плеер → альбом/артист → главная; на главной приложение сворачивается
           d.onBackButton(() => {
+            if (closeTopModal()) return true
             const s = get()
             const dialogs = ['deleteId', 'renameId', 'artistRename', 'trackInfoId', 'pickerIds', 'playlistEditor', 'playlistDeleteId', 'coverEdit'] as const
             const open = dialogs.find((k) => s[k] !== null)
@@ -2466,12 +3437,10 @@ export const useStore = create<State>((set, get) => {
             else if (s.searchOpen) set({ searchOpen: false })
             else if (s.uploadOpen) set({ uploadOpen: false })
             else if (s.fullPlayer) set({ fullPlayer: false })
+            else if (s.view === 'top' || s.view === 'siteStats') get().setView('history')
             // открыт раздел настроек (телефон) — «Назад» сначала к списку разделов, а не вон из настроек
             else if (s.view === 'settings' && s.settingsSection) set({ settingsSection: null })
-            else if (navStack.length) {
-              const p = navStack.pop()!
-              set({ view: p.view, scope: p.scope, playlistId: p.playlistId, albumsTab: p.albumsTab, selected: [], fullPlayer: p.player })
-            } else if (s.scope) set({ scope: null, view: s.scope.type === 'album' ? 'albums' : 'artists' })
+            else if (navStack.length || s.scope) s.leaveScope()
             else if (s.view !== 'home') set({ view: 'home' })
             else return false
             return true
@@ -2480,6 +3449,7 @@ export const useStore = create<State>((set, get) => {
           void d.onShare((files) => void addToPhone(files.map((f) => () => d.addSharedToOutbox(f.uri, f.name))))
           void d.onWifi().then((w) => (onCellular = !w))
           d.onNetworkChange((connected) => {
+            if (connected) window.dispatchEvent(new Event('musich-mesh-sync'))
             void d.onWifi().then((w) => (onCellular = connected && !w))
             const c = get().conn
             if (connected && (c === 'local' || c === 'offline')) return void get().initConn()
@@ -2517,11 +3487,17 @@ export const useStore = create<State>((set, get) => {
         if (get().tracks.length && get().conn === 'checking') set({ conn: 'local', probing: true })
       }
       let st = await probe()
+      // Домашний маршрут может исчезнуть между проверкой и запросом. Пробуем сохранённый адрес.
+      const saved = !isHost && dev?.savedServer()
+      if (!st && saved && saved !== getApiBase()) {
+        setApiBase(saved)
+        st = await probe()
+      }
       // телефон: по старому адресу тишина — ищем свой сервер в сети (роутер мог выдать ПК другой адрес)
       if (!st && !isHost && (await rediscover(await loadDevice()))) st = await probe()
       if (!st) {
         retryLater()
-        return set({ conn: !isHost && get().tracks.length ? 'local' : 'offline', probing: false })
+        return set({ conn: (!isHost || replicas.routes(routeScope()).length > 0) && get().tracks.length ? 'local' : 'offline', probing: false })
       }
       // домашние адреса сервера узнаём только сейчас — и сразу пробуем ходить по ним
       if (!isHost) void loadDevice().then(rememberNode).then(() => recheckRoute(() => dev && applyChanges(dev.mirrorChanges()), true))
@@ -2531,6 +3507,8 @@ export const useStore = create<State>((set, get) => {
         if (!st.authenticated) setToken(null)
         return set({ conn: next, probing: false })
       }
+      // При обновлении уже авторизованной установки уточняем её имя и постоянный ID.
+      if (!isHost && !get().viewAs) await registerDevice()
       set({ conn: 'online', probing: false })
       await loadAll()
       finishBinding()
@@ -2538,7 +3516,7 @@ export const useStore = create<State>((set, get) => {
     codeSubmit: async (code) => {
       try {
         // токен — того пользователя, кто создал код; кто это, скажет /auth/status
-        const { key } = await api<{ key: string }>('/sync/pair', { method: 'POST', body: { code, name: browserName() } })
+        const { key } = await api<{ key: string }>('/sync/pair', { method: 'POST', body: { code, kind: isHost ? 'web' : 'app', name: loginLabel() } })
         await finishAuth({ token: key })
         return null
       } catch (e) {
@@ -2610,7 +3588,7 @@ export const useStore = create<State>((set, get) => {
       setApiBase(found.url)
       let key: string
       try {
-        ;({ key } = await api<{ key: string }>('/sync/pair', { method: 'POST', body: { code, name: browserName() } }))
+        ;({ key } = await api<{ key: string }>('/sync/pair', { method: 'POST', body: { code, kind: isHost ? 'web' : 'app', name: loginLabel() } }))
       } catch (e) {
         setApiBase(before)
         if (!(e instanceof ApiError)) return t('auth.offline')
@@ -2702,6 +3680,9 @@ export const useStore = create<State>((set, get) => {
     // «Объединить»: имя (если выбрали с телефона), плейлисты с тем же именем — в один, дальше обычная синхронизация
     confirmMerge: async (useLocalName) => {
       const d = await loadDevice()
+      const state = mesh.loadMesh()
+      if (state?.library.startsWith('local:') && state.events.length && (!state.server || state.server !== verifiedLibrary))
+        return get().toast(t('mesh.error'), 'error')
       const prof = d.loadProfile()
       if (useLocalName && prof) get().saveAccount({ name: prof.name, ...(prof.avatar ? { avatar: prof.avatar } : {}) })
       const norm = (x: string) => x.trim().toLocaleLowerCase()
@@ -2729,6 +3710,9 @@ export const useStore = create<State>((set, get) => {
       get().toast(t('merge.done'), 'ok')
     },
     cancelMerge: async () => {
+      const state = mesh.loadMesh()
+      if (state?.server && state.library.startsWith('local:') && state.server === verifiedLibrary)
+        mesh.saveMesh({ ...state, server: undefined })
       const d = await loadDevice()
       forgetServer(d)
       await enterStandalone(d)
@@ -2740,10 +3724,9 @@ export const useStore = create<State>((set, get) => {
     logout: async () => {
       // своя запись в «Устройствах» уходит вместе со входом, иначе после выхода она висит в списке навсегда.
       // Войдёшь снова — устройство зарегистрируется заново
-      const own = isHost ? ls.get(WEB_DEV) : dev?.savedDeviceId()
+      const own = isHost ? null : dev?.savedDeviceId()
       if (own) await api(`/devices/${own}`, { method: 'DELETE' }).catch(() => {})
-      if (isHost) ls.set(WEB_DEV, '')
-      else {
+      if (!isHost) {
         dev?.saveDeviceId(null)
         setDeviceId(null)
       }
@@ -2805,15 +3788,20 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    setView: (view) => {
+    setView: (view, homeFilter) => {
       navStack = []
-      set({ view, scope: null, selected: [] })
+      set({ view, scope: null, selected: [], homeFilter, ...(homeFilter && { query: '' }) })
       if (!isHost && (view === 'home' || view === 'sync')) reload()
     },
-    setFilter: (filter) => set({ filter }),
+    setFilter: (filter) => set({ filter, homeFilter: undefined }),
+    leaveScope: () => {
+      const p = navStack.pop()
+      if (p) set({ view: p.view, scope: p.scope, playlistId: p.playlistId, albumsTab: p.albumsTab, selected: [], fullPlayer: p.player })
+      else set({ scope: null, view: get().scope?.type === 'album' ? 'albums' : 'artists' })
+    },
     openScope: (scope) => {
       pushNav()
-      set({ scope, view: 'library', filter: 'all', selected: [] })
+      set({ scope, view: 'library', filter: 'all', homeFilter: undefined, selected: [] })
     },
     setQuery: (query) => set({ query }),
     setTheme: (theme) => {
@@ -2857,9 +3845,17 @@ export const useStore = create<State>((set, get) => {
       set({ settings: { ...get().settings, [k]: v } })
       if (k === 'askOnDelete') saveFlag('musich-no-ask-delete', !v)
       if ((PLAYBACK_FIELDS as readonly string[]).includes(k)) savePlayback(get().settings)
+      if (k === 'shuffleMode' && get().shuffle) {
+        set({ shuffleOrder: mixedOrder(get(), get().currentId), queueCursor: -1 })
+        hydrateShuffle(get, set)
+      }
       if (k === 'normalize') applyVolume()
       if (!isHost && k === 'storageLimitGb') saveKeep({ limitGb: v as number })
-      if (!isHost && (k === 'autoDownload' || k === 'wifiOnly')) {
+      if (!isHost && k === 'cacheWhilePlaying') {
+        saveKeep({ cacheWhilePlaying: v === true })
+        if (!v) playbackDownloads.clear()
+      }
+      if (!isHost && (k === 'autoDownload' || k === 'manualOnly' || k === 'wifiOnly')) {
         saveKeep({ [k]: v })
         scheduleSync()
       }
@@ -2878,27 +3874,43 @@ export const useStore = create<State>((set, get) => {
       const name = seed.artist ?? get().tracks.find((x) => x.id === seed.trackId)?.title ?? ''
       get().play(ids[0], ids, tLater('radio.name', { name }))
     },
-    play: (id, queue = null, queueName = '') => {
+    play: (id, queue = null, queueName = '', position) => {
       radio = false
+      failedPeer = failedServer = ''
       const s = get()
       // тот же список (клик в очереди) — порядок не трогаем; другой при «случайно» — перемешиваем заново
       const sameList = JSON.stringify(queue) === JSON.stringify(s.queue)
       set({
         queue,
         queueName,
-        ...(s.shuffle && !sameList ? { shuffleOrder: shuffled(playOrder({ ...s, queue, shuffle: false }), id) } : {}),
+        queueAnchor: null,
+        queueCursor: position !== undefined && queue?.[position] === id ? position : -1,
+        ...(!sameList ? { history: [] } : {}),
+        ...(s.shuffle && !sameList ? { shuffleOrder: mixedOrder({ ...s, queue }, id) } : {}),
       })
       if (get().currentId === id) {
         set({ playing: !get().playing })
         return syncAudio()
       }
       set({ playing: true, upNext: get().upNext.filter((x) => x !== id) })
-      goto(id)
+      goto(id, sameList)
     },
     toggle: () => {
       if (!get().currentId) return
+      if (!get().playing) failedPeer = failedServer = ''
       set({ playing: !get().playing })
       syncAudio()
+    },
+    stopPlayback: () => {
+      stopTail()
+      if (fadeTimer) clearInterval(fadeTimer)
+      fadeTimer = null
+      fadeIn.ms = 0
+      crossTried = ''
+      set({ currentId: null, playing: false, position: 0, queueAnchor: null, fullPlayer: false, phoneQueue: false })
+      syncAudio()
+      audio?.load()
+      usePos.setState({ position: 0 })
     },
     next: () => {
       const id = pickNext(false)
@@ -2909,18 +3921,12 @@ export const useStore = create<State>((set, get) => {
       get().prevTrack()
     },
     prevTrack: () => {
-      const ids = order()
-      const i = ids.indexOf(get().currentId ?? '')
-      const hist = get().history
-      const before = hist[hist.length - 1]
-      // в начале порядка или играет вставленный «Играть следующим» — назад по истории, к тому, что играло перед ним
-      if ((i <= 0 || queueAt(get()) !== get().currentId) && before) {
-        // шаг назад по истории: взятый трек из неё уходит, а уходящий в неё не ложится — иначе «Назад» ходил бы
-        // туда-обратно между двумя треками
-        goto(before)
-        return set({ history: hist.slice(0, -1) })
-      }
-      goto(ids[(i - 1 + ids.length) % ids.length])
+      const s = get()
+      const back = previousEntry(s)
+      if (!back) return
+      set({ queueAnchor: null, queueCursor: back.index })
+      goto(back.id)
+      if (back.history) set({ history: s.history.slice(0, -1) })
     },
     playNext: (id) => {
       set({ upNext: [id, ...get().upNext.filter((x) => x !== id)] })
@@ -2938,9 +3944,11 @@ export const useStore = create<State>((set, get) => {
       const k = up.indexOf(id)
       if (k < 0) return get().play(id, s.queue, s.queueName)
       const skipped = up.slice(0, k)
-      const gone = new Set(skipped)
-      set({ upNext: s.upNext.filter((x) => x !== id && !gone.has(x)) })
-      get().play(id, s.queue, s.queueName) // играющий уходит в историю здесь
+      const manual = up.slice(0,k+1).filter(x => s.upNext.includes(x))
+      if (manual.length) materialize(s, manual)
+      const now = get()
+      const index = playOrder(now).indexOf(id, queuePosition(now) + 1)
+      get().play(id, now.queue, now.queueName, index)
       if (skipped.length) set({ history: [...get().history, ...skipped].slice(-200) })
     },
     removeFromQueue: (id) => {
@@ -2963,9 +3971,11 @@ export const useStore = create<State>((set, get) => {
       // переставленный список — теперь и есть порядок: сначала играющий, за ним всё в новом порядке
       // пройденное (до играющего) остаётся в начале, чтобы снова не всплыть в «Дальше»
       const ids = playOrder(s)
-      const passed = ids.slice(0, Math.max(0, ids.indexOf(s.currentId ?? ''))).filter((x) => !list.includes(x))
+      const passed = ids.slice(0, Math.max(0, queuePosition(s)))
+      // Недоступное сейчас не должно исчезнуть из порядка при перетаскивании офлайн.
+      list.push(...ids.slice(queuePosition(s) + 1).filter((id) => !canPlay(s, id)))
       const order = s.currentId ? [...passed, s.currentId, ...list] : list
-      set({ queue: order, upNext: [], queueAnchor: null, ...(s.shuffle ? { shuffleOrder: order } : {}) })
+      set({ queue: order, queueCursor: passed.length, upNext: [], queueAnchor: null, ...(s.shuffle ? { shuffleOrder: order } : {}) })
     },
     setFullPlayer: (fullPlayer) => {
       if (!fullPlayer && get().fullPlayer) playerClosedAt = Date.now() // сразу за этим часто идут «к альбому/артисту»
@@ -2987,7 +3997,25 @@ export const useStore = create<State>((set, get) => {
     // включили — перемешиваем один раз, играющий трек первым; выключили — дальше по обычному порядку
     toggleShuffle: () => {
       const s = get()
-      set(s.shuffle ? { shuffle: false, shuffleOrder: null } : { shuffle: true, shuffleOrder: shuffled(playOrder(s), s.currentId) })
+      if (s.shuffle) {
+        previousMix = playOrder(s)
+        set({ shuffle: false, shuffleOrder: null, queueCursor: -1 })
+        return
+      }
+      if (s.upNext.length) materialize(s, s.upNext)
+      const now = get()
+      const tracks = now.settings.shuffleMode === 'similar' ? localGenres(lookupScope(now), now.tracks) : now.tracks
+      const past = now.history.filter(id => !s.upNext.includes(id))
+      const arrange = (plays: State['plays']) => remix(playOrder(now), now.currentId, past, previousMix.length ? previousMix : playOrder(now), now.settings.shuffleMode, tracks, plays)
+      const order = arrange(now.plays)
+      set({ shuffle: true, shuffleOrder: order, queueCursor: -1, queueAnchor: null })
+      if (now.plays === null && ['forgotten', 'discover'].includes(now.settings.shuffleMode)) {
+        void now.loadPlays().then(() => {
+          const latest = get()
+          if (latest.shuffleOrder === order && latest.currentId === now.currentId && latest.plays?.length)
+            set({ shuffleOrder: arrange(latest.plays) })
+        }).catch(() => {})
+      }
     },
     toggleRepeat: () => set({ repeat: !get().repeat }),
     setSleep: (v) => {
@@ -3032,7 +4060,7 @@ export const useStore = create<State>((set, get) => {
       set({ coverEdit })
     },
     // Своя картинка трека, альбома или артиста — на сервер; url — data:-url из редактора или null (сбросить)
-    setCover: async (key, url) => {
+    setCover: async (key, url, ids) => {
       if (readOnly()) return set({ coverEdit: null })
       if (key.startsWith('track:') && notSentYet([key.slice(6)])) return set({ coverEdit: null })
       const i = key.indexOf(':')
@@ -3040,16 +4068,34 @@ export const useStore = create<State>((set, get) => {
       const name = key.slice(i + 1)
       set({ coverEdit: null })
       try {
-        if (url) await api(coverPath(kind, name), { method: 'PUT', blob: await dataUrlBlob(url) })
-        else await api(coverPath(kind, name), { method: 'DELETE' })
+        const state = meshV2()
+        if (state && (get().conn !== 'online' || get().prefs.coverMode === 'overlay' || kind === 'artist')) {
+          await meshCover(state.library, key, url)
+          get().toast(url ? t('toast.coverUpdated') : t('toast.coverReset'))
+          return true as const
+        }
+        const scope = lookupScope(get())
+        let cached: string | undefined
+        if (url) {
+          const image = await dataUrlBlob(url)
+          if (scope !== lookupScope(get())) throw Error(t('mesh.saveError'))
+          await api(coverPath(kind, name), { method: 'PUT', blob: image })
+          // В режиме записи в файл сервер публикует cover.set. Источник доступен
+          // соседям в локальной сети и до загрузки обновлённого кэша с сервера.
+          if (dev && state && meshV2()?.library === state.library) {
+            cached = await dev.saveMeshCover(await fingerprint(image), image).catch(() => undefined)
+          }
+        } else await api(coverPath(kind, name), { method: 'DELETE' })
+        if (scope !== lookupScope(get())) return
         const covers = { ...get().covers }
-        if (url) covers[key] = mediaUrl(coverPath(kind, name), Date.now())
+        if (url) covers[key] = cached ?? mediaUrl(coverPath(kind, name), Date.now())
         else delete covers[key]
         set({ covers })
         get().toast(url ? t('toast.coverUpdated') : t('toast.coverReset'))
         reload() // у треков сменится hasCover
         // картинки «вшивать в файлы»: новая обложка альбома сразу уходит во все его треки
-        if (url && kind === 'album' && get().prefs.coverMode === 'file') await get().embedAlbumCover(name)
+        if (url && kind === 'album' && get().prefs.coverMode === 'file') await get().embedAlbumCover(name, ids)
+        return true as const
       } catch (e) {
         get().toast(errorText(e), 'error')
       }
@@ -3074,8 +4120,29 @@ export const useStore = create<State>((set, get) => {
         if (coverUrl?.startsWith('data:')) await api(`/playlists/${id}/cover`, { method: 'PUT', blob: await dataUrlBlob(coverUrl) })
         else if (!coverUrl && had) await api(`/playlists/${id}/cover`, { method: 'DELETE' })
       }
-      // без сервера (или плейлист ещё только на телефоне) — в журнал; картинку плейлиста — только с сервером
+      // Не разрываем порядок событий для временных up:-идентификаторов.
       if (viaJournal(ed.mode === 'create' ? ed.addIds : [], ed.mode === 'edit' ? ed.id : undefined)) {
+        const state = meshV2()
+        if (state && (ed.mode === 'edit' ? !inJournal(ed.id) : !ed.addIds.some(isPendingId))) {
+          const id = ed.mode === 'edit' ? ed.id : crypto.randomUUID()
+          const p = get().playlists.find((x) => x.id === id)
+          const changes: Change[] = []
+          if (ed.mode === 'create') {
+            changes.push({ type: 'playlist.create', key: id, field: 'status', value: { name, description } })
+            const ids = [...new Set(ed.addIds)]
+            ids.forEach((track, i) => changes.push({ type: 'playlist.add', key: id, field: 'tracks', value: { track, after: ids[i - 1] ?? null } }))
+          } else {
+            if (p?.name !== name) changes.push({ type: 'playlist.set', key: id, field: 'name', value: name })
+            if (p?.description !== description) changes.push({ type: 'playlist.set', key: id, field: 'description', value: description })
+          }
+          if (changes.length && !commitMesh(state, changes)) return
+          set({ playlistEditor: null, selected: [] })
+          if (coverUrl?.startsWith('data:') || (!coverUrl && p?.coverUrl)) {
+            try { await meshCover(state.library, 'playlist:' + id, coverUrl) }
+            catch (e) { return get().toast(errorText(e), 'error') }
+          }
+          return get().toast(ed.mode === 'edit' ? t('toast.plSaved') : t('toast.plCreated', { name }))
+        }
         if (coverUrl?.startsWith('data:')) get().toast(t('dev.coverNeedsServer'))
         if (ed.mode === 'edit') {
           const p = get().playlists.find((x) => x.id === ed.id)
@@ -3127,7 +4194,12 @@ export const useStore = create<State>((set, get) => {
       if (pid === LIKED_ID) setLiked(fresh, true)
       else if (viaJournal(fresh, pid)) {
         let after = p.trackIds[p.trackIds.length - 1] ?? null
-        for (const id of fresh) {
+        const state = meshV2()
+        if (state && !inJournal(pid) && !fresh.some(isPendingId) && !(after && isPendingId(after))) {
+          if (!commitMesh(state, fresh.map((track, i) => ({
+            type: 'playlist.add', key: pid, field: 'tracks', value: { track, after: fresh[i - 1] ?? after },
+          })))) return
+        } else for (const id of fresh) {
           record('playlist.add', pid, 'tracks', { track: id, after })
           after = id
         }
@@ -3165,6 +4237,39 @@ export const useStore = create<State>((set, get) => {
       })
     },
     renumbering: false,
+    moveLibraryOrder: (id, after) => {
+      if (readOnly()) return
+      if (get().tracks.find((track) => track.id === id)?.libraryOrder == null) {
+        get().toast('Для изменения порядка обновите сервер MUSICH', 'error')
+        return
+      }
+      if (!isHost) {
+        const state = meshState()
+        if (state && !isPendingId(id) && !(after && isPendingId(after))) return recordMesh(state, [id], 'library.move', { after })
+        record('library.move', id, 'order', { after })
+        return
+      }
+      const e = { id: '', node: '', n: 0, hlc: new Date().toISOString() + '/000000', type: 'library.move' as const, key: id, field: 'order', value: { after }, base: null }
+      hostOrderPending.push(e)
+      refold()
+      orderQueue = orderQueue.then(async () => {
+        try {
+          await api(`/tracks/${id}/order`, { method: 'POST', body: { after } })
+          await get().pullChanges()
+        } catch (error) {
+          get().toast(errorText(error), 'error')
+          const fresh = await api<ServerTrack[]>('/tracks').catch(() => null)
+          if (fresh) {
+            for (const row of fresh) if (row.libraryOrder != null) serverOrder.set(row.id, row.libraryOrder)
+            set({ tracks: fresh.filter((track) => track.status !== 'deleted').map(toTrack) })
+          }
+        } finally {
+          const index = hostOrderPending.indexOf(e)
+          if (index >= 0) hostOrderPending.splice(index, 1)
+          refold()
+        }
+      })
+    },
     // Номер пишется в теги: треки между старым и новым местом сдвигаются, их файлы переписываются (новые id)
     moveTrackNumber: async (id, to) => {
       const s = get()
@@ -3259,10 +4364,20 @@ export const useStore = create<State>((set, get) => {
     },
 
     download: (id) => get().downloadMany([id]),
+    cachePlayedTrack: (id) => {
+      const d = dev
+      const s = get()
+      if (isHost || !d || s.conn !== 'online' || !s.settings.cacheWhilePlaying || s.standalone || s.mergePending || leavingAccount || foreignData() || readOnly()) return
+      if (!d.mirrorTrack(id) || d.isLocal(id) || downloading.has(id) || d.excluded().has(id) || playbackDownloads.has(id)) return
+      playbackDownloads.add(id)
+      if (syncing) syncAgain = true
+      else scheduleSync()
+    },
     // на хосте качать некуда — музыка уже здесь. На телефоне: «скачано руками» держим, а качает синхронизация
     downloadMany: (ids) => {
       if (isHost || !dev || !ids.length) return
       dev.pin(ids)
+      if (meshV2()) window.dispatchEvent(new Event('musich-mesh-sync'))
       get().toast(get().conn === 'online' ? t('toast.dlStarted', { n: ids.length }) : t('dev.dlLater'))
       scheduleSync()
     },
@@ -3282,32 +4397,68 @@ export const useStore = create<State>((set, get) => {
         }
         if (get().settings.autoDownload) get().setSetting('autoDownload', false)
       }
-      const mb = get().tracks.filter((x) => ids.includes(x.id)).reduce((a, x) => a + x.sizeMb, 0)
+      let mb = 0
+      let kept = false
       for (const id of ids) {
         if (get().currentId === id) continue // играющий не трогаем
-        await d.removeLocal(id, true)
+        if (await releaseCopy(id).catch(() => false)) mb += get().tracks.find((x) => x.id === id)?.sizeMb ?? 0
+        else kept = true
       }
       set({ tracks: get().tracks.map((x) => (ids.includes(x.id) && x.id !== get().currentId ? { ...x, status: statusOf(x.id) } : x)) })
-      get().toast(t('space.freed', { size: fmtSize(mb) }), 'ok')
+      if (kept) get().toast(t('mesh.lastCopy'), 'error')
+      else get().toast(t('space.freed', { size: fmtSize(mb) }), 'ok')
     },
     deleteFromDevice: (id) => {
       const tr = get().tracks.find((x) => x.id === id)
       set({ deleteId: null })
-      void dev?.removeLocal(id, true).then(() => {
+      void releaseCopy(id).then((ok) => {
+        if (!ok) return get().toast(t('mesh.lastCopy'), 'error')
+        if (tr) get().toast(t('toast.delDevice', { title: tr.title }))
         refreshTrack(id)
         // играл из этого файла — дальше потоком с сервера (или стоп, если сети нет)
         if (get().currentId === id && audio) {
           delete audio.dataset.id
           syncAudio()
         }
-      })
-      if (tr) get().toast(t('toast.delDevice', { title: tr.title }))
+      }).catch((e) => get().toast(errorText(e), 'error'))
+    },
+    resolveMesh: (event, latest, alternative) => {
+      const state = meshV2()
+      if (!state || readOnly()) return
+      const pair = mesh.fieldConflicts(state.events).find((p) => p.winner.id === latest && p.other.id === alternative)
+      const choice = pair && [pair.winner, pair.other].find((e) => e.id === event.id)
+      if (choice && pair?.winner.type === 'track.delete') commitMesh(state, [{
+        type: choice === pair.winner ? 'track.delete' : 'track.restore', key: pair.winner.key, field: 'status',
+      }])
+      else if (choice) commitMesh(state, [choice])
+      else get().toast(t('mesh.saveError'), 'error')
+    },
+    meshTrash: () => {
+      const state = meshV2()
+      const shown = new Set(get().tracks.map((x) => x.id))
+      return Object.values(state?.trash ?? {}).filter(({ row, at }) => !shown.has(row.id) && meshExpiry(at) > Date.now() && meshInventory().purged.get(row.id) !== at)
+        .map(({ row, at }) => ({ ...row, deletedAt: at, expiresAt: new Date(meshExpiry(at)).toISOString(), localMesh: true, pendingDelete: meshInventory().removed.has(row.id) }))
+    },
+    purgeMesh: (id, at) => {
+      const state = activeMesh()
+      if (readOnly() || !state || state.trash?.[id]?.at !== at) return false
+      if (!commitMesh(state, [{ type: 'track.purge', field: 'purge', key: id, value: at }])) return false
+      void expireBin().catch(() => get().toast(t('mesh.saveError'), 'error'))
+      return true
+    },
+    restoreMesh: (id) => {
+      const state = meshV2()
+      if (!state || !get().meshTrash().some((it) => it.id === id)) return false
+      if (!commitMesh(state, [{ type: 'track.restore', field: 'status', key: id }])) throw new Error(t('mesh.saveError'))
+      return true
     },
     deleteEverywhere: async (id) => {
       if (readOnly()) return set({ deleteId: null })
       const tr = get().tracks.find((x) => x.id === id)
       // ещё не отправлен — просто отменяем отправку и убираем файл с телефона
       if (isPendingId(id)) {
+        forgetImport(id)
+        decisions.delete(id)
         if (uploadingNow.has(id)) cancelledUp.add(id)
         await dev?.dropOutbox(id)
         set({
@@ -3326,7 +4477,10 @@ export const useStore = create<State>((set, get) => {
       }
       const wasCurrent = get().currentId === id
       try {
-        await api(`/tracks/${id}`, { method: 'DELETE' })
+        const state = meshV2()
+        if (state) {
+          if (!commitMesh(state, [{ type: 'track.delete', field: 'status', key: id }])) return set({ deleteId: null })
+        } else await api(`/tracks/${id}`, { method: 'DELETE' })
       } catch (e) {
         set({ deleteId: null })
         return get().toast(errorText(e), 'error')
@@ -3346,20 +4500,24 @@ export const useStore = create<State>((set, get) => {
       if (tr) get().toast(t('toast.delEverywhere', { title: tr.title }))
     },
     loadPlays: async () => {
+      const session = librarySession
       // телефон: своя история видна сразу и без сервера; сервер ответил — сливаем с его историей
       if (!isHost) {
         const d = await loadDevice()
+        if (session !== librarySession) return
         if (get().plays === null) set({ plays: d.localPlays() })
         if (get().conn !== 'online') return
         try {
-          set({ plays: d.mergePlays(await api<Play[]>('/plays')) })
+          const plays = await api<Play[]>('/plays')
+          if (session === librarySession) set({ plays: d.mergePlays(plays) })
         } catch {
           /* нет связи — остаётся своя */
         }
         return
       }
       try {
-        set({ plays: await api<Play[]>('/plays') })
+        const plays = await api<Play[]>('/plays')
+        if (session === librarySession) set({ plays })
       } catch (e) {
         if (online()) get().toast(errorText(e), 'error')
       }
@@ -3401,6 +4559,8 @@ export const useStore = create<State>((set, get) => {
         d.addLocalPlay(p)
         const plays = get().plays
         if (plays) set({ plays: [p, ...plays] })
+        const state = meshV2()
+        if (state && !isPendingId(trackId) && commitMesh(state, [{ type: 'play', key: trackId, field: 'play', value: { at: p.playedAt } }])) return
         // без связи или трек ещё не на сервере (up:-id) — в очередь, уйдёт при синхронизации
         if (get().conn !== 'online' || isPendingId(trackId)) return d.queuePlay(trackId, p.playedAt)
         // выбрасываем, только если сервер сказал «нет такого трека»; сбой сервера (5xx) или сети — в очередь
@@ -3423,11 +4583,11 @@ export const useStore = create<State>((set, get) => {
       set({ renameId })
     },
     // Новые теги пишутся в файл, поэтому у трека меняется id: заменяем старый id везде, где он у нас лежит
-    embedAlbumCover: async (album) => {
+    embedAlbumCover: async (album, ids) => {
       if (readOnly()) return
       get().toast(t('cover.embedding'))
       try {
-        const r = await api<{ done: number; failed: number }>('/albums/embed-cover', { method: 'POST', body: { album }, timeout: 60 * 60_000 })
+        const r = await api<{ done: number; failed: number }>('/albums/embed-cover', { method: 'POST', body: { album, ids }, timeout: 60 * 60_000 })
         get().toast(t('cover.embedded', { n: r.done }) + (r.failed ? ` · ${t('cover.embedFailed', { n: r.failed })}` : ''), r.failed ? 'error' : 'ok')
         reload()
       } catch (e) {
@@ -3444,8 +4604,33 @@ export const useStore = create<State>((set, get) => {
         get().toast(errorText(e), 'error')
       }
     },
+    saveDetails: async (id, patch) => {
+      if (readOnly() || notSentYet([id]) || !get().tracks.some(tr => tr.id === id)) throw Error(t('mesh.saveError'))
+      const state = meshV2()
+      if (state) {
+        const changes: Change[] = []
+        if (patch.genre !== undefined) changes.push({ type: 'track.set', key: id, field: 'genre', value: patch.genre.trim() })
+        if (patch.lyrics !== undefined) changes.push({ type: 'track.set', key: id, field: 'lyrics', value: patch.lyrics })
+        if (changes.length && !commitMesh(state, changes)) throw Error(t('mesh.saveError'))
+        return
+      }
+      if (!isHost && (get().standalone || get().conn !== 'online' || get().mergePending)) throw Error(t('mesh.saveError'))
+      const scope = lookupScope(get())
+      const updated = await api<ServerTrack>('/tracks/' + encodeURIComponent(id) + '/details', { method: 'PATCH', body: patch })
+      if (scope !== lookupScope(get()) || updated?.id !== id) throw Error(t('mesh.saveError'))
+      applyChanges({ cursor, tracks: [updated], playlists: [], covers: [] })
+    },
     renameTrack: async (id, patch) => {
       if (readOnly()) return set({ renameId: null })
+      const state = meshV2()
+      if (state && !isPendingId(id) && (get().conn !== 'online' || get().prefs.editMode === 'overlay')) {
+        const changes = Object.entries(patch).filter(([, value]) => value !== undefined)
+          .map(([field, value]): Change => ({ type: 'track.set', key: id, field, value }))
+        if (changes.length && !commitMesh(state, changes)) return
+        set({ renameId: null })
+        get().toast(t('toast.renamed', { title: get().tracks.find((tr) => tr.id === id)?.title ?? '' }), 'ok')
+        return id
+      }
       let res: { track: ServerTrack; previousId: string }
       try {
         res = await api(`/tracks/${id}`, { method: 'PATCH', body: patch })
@@ -3455,6 +4640,7 @@ export const useStore = create<State>((set, get) => {
       set({ renameId: null })
       applyRenamed([res])
       get().toast(t('toast.renamed', { title: res.track.title }), 'ok')
+      return res.track.id
     },
     openArtistRename: (artistRename) => {
       if (artistRename && readOnly()) return
@@ -3493,7 +4679,20 @@ export const useStore = create<State>((set, get) => {
       get().toast(t('toast.uploadStart', { n: files.length }))
       for (const f of files) {
         try {
-          const tr = await uploadTrack(f, () => {})
+          const owner = get().me?.id
+          let tr: ServerTrack
+          try {
+            tr = await uploadTrack(f, () => {}, {})
+          } catch (e) {
+            if (!(e instanceof ApiError && e.deleted)) throw e
+            const previous = e.deleted
+            const action = await new Promise<'fresh' | 'restore' | 'cancel'>(answer =>
+              offerImport({ key: 'web', name: f.name, previous, answer }))
+            if (action === 'cancel' || owner !== get().me?.id || readOnly()) continue
+            tr = action === 'restore'
+              ? await api<ServerTrack>('/trash/' + previous.id + '/restore', { method: 'POST' })
+              : await uploadTrack(f, () => {}, { fresh: previous.id })
+          }
           applyChanges({ cursor, tracks: [tr], playlists: [], covers: [] })
           get().toast(t('toast.uploaded', { title: tr.title }), 'ok')
         } catch (e) {
@@ -3503,17 +4702,23 @@ export const useStore = create<State>((set, get) => {
       reload()
     },
     forgetDevice: async (id) => {
-      if (readOnly()) return
+      if (readOnly()) return false
       try {
-        await api(`/devices/${id}`, { method: 'DELETE' })
+        const { nodes } = await api<{nodes:string[]}>(`/devices/${id}/unlink`, { method: 'POST' })
+        const state = meshState()
+        if (state && nodes.length) mesh.setLinks(state.library, mesh.links(state.library).filter(l => !l.remote || !nodes.includes(l.remote)))
         set({ devices: get().devices.filter((d) => d.id !== id) })
+        window.dispatchEvent(new Event('musich-mesh-reported'))
         get().toast(t('toast.deviceForgotten'))
+        window.dispatchEvent(new Event('musich-trust-refresh'))
+        return true
       } catch (e) {
-        get().toast(errorText(e), 'error')
+        get().toast(e instanceof ApiError && e.status === 409 ? t('mesh.unbound') : errorText(e), 'error')
+        return false
       }
     },
     pullChanges: async () => {
-      applyChanges(await api<Changes>(`/changes?since=${cursor}`))
+      applyChanges(await fetchChanges())
     },
     // забрать с сервера всё новое прямо сейчас, не дожидаясь очередного опроса
     pauseSync: () => {
@@ -3541,6 +4746,7 @@ export const useStore = create<State>((set, get) => {
       }
     },
     syncNow: () => {
+      if (!isHost) window.dispatchEvent(new Event('musich-mesh-sync'))
       if (!isHost && get().standalone) return get().startBinding()
       forcedUntil = Date.now() + 10 * 60_000
       if (!isHost && paused()) return get().resumeSync()
@@ -3551,6 +4757,29 @@ export const useStore = create<State>((set, get) => {
       reload()
       scheduleSync()
       get().toast(t('toast.syncStarted'))
+    },
+    refreshTracks: async () => {
+      const s = get()
+      if (s.refreshingTracks || s.libLoading || s.rescanning || leavingAccount || s.mergePending) return
+      set({ refreshingTracks: true })
+      try {
+        if (isHost && selectIsOwner(s) && !s.viewAs) {
+          if (!scanningNow()) await s.rescan()
+          return
+        }
+        // Свайп не должен открывать привязку сервера, снимать паузу или менять режим скачивания.
+        if (!isHost && !s.viewAs) {
+          if (foreignData()) return
+          await s.checkSync(true)
+          if (paused() || get().me?.id !== s.me?.id || get().viewAs || get().mergePending) return
+          window.dispatchEvent(new Event('musich-mesh-sync'))
+        }
+        if (!get().standalone && get().conn === 'online') await get().pullChanges()
+      } catch (e) {
+        get().toast(errorText(e), 'error')
+      } finally {
+        set({ refreshingTracks: false })
+      }
     },
     rescan: async () => {
       if (get().rescanning || readOnly()) return
@@ -3776,7 +5005,7 @@ const heardNeeded = (duration: number) => {
   const full = (duration || Infinity) - 0.5
   return Math.min(sec > 0 ? sec : full / 2, full)
 }
-const heard = { id: '', sec: 0, last: 0, sent: false }
+const heard = { id: '', sec: 0, last: 0, sent: false, cacheRequested: false }
 
 let resumeSaved = 0
 let bufferTimer: ReturnType<typeof setTimeout> | undefined
@@ -3796,10 +5025,14 @@ let prefetchedFor = '' // для какого трека следующий уж
     const id = el.dataset.id
     if (!id) return
     const at = el.currentTime
-    if (heard.id !== id || (heard.sent && at < 1 && heard.last > at)) Object.assign(heard, { id, sec: 0, last: at, sent: false })
+    if (heard.id !== id || (heard.sent && at < 1 && heard.last > at)) Object.assign(heard, { id, sec: 0, last: at, sent: false, cacheRequested: false })
     const step = at - heard.last
     if (step > 0 && step < 2) heard.sec += step // большой скачок — это перемотка
     heard.last = at
+    if (el.dataset.origin === 'server' && !heard.cacheRequested && heard.sec > 0 && st.settings.cacheWhilePlaying && st.conn === 'online' && st.currentId === id && !el.paused) {
+      heard.cacheRequested = true
+      st.cachePlayedTrack(id)
+    }
     // −0.5 c: timeupdate приходит раз в ~0.25 с, и у трека короче 10 секунд счёт может не добежать до самого конца
     if (!heard.sent && heard.sec >= heardNeeded(el.duration)) {
       heard.sent = true
@@ -3944,41 +5177,75 @@ const computeOrder = (s: Pick<State, 'queue' | 'tracks' | 'shuffle' | 'shuffleOr
   const inBase = new Set(base)
   const mixed = s.shuffleOrder.filter((id) => inBase.has(id))
   const seen = new Set(mixed)
-  return [...mixed, ...base.filter((id) => !seen.has(id))]
+  return [...new Set([...mixed, ...base.filter((id) => !seen.has(id))])]
 }
 
-/** Перемешать (Фишер — Йетс); first — играющий трек, он остаётся первым */
-const shuffled = (ids: string[], first?: string | null): string[] => {
-  const rest = ids.filter((id) => id !== first)
-  for (let i = rest.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[rest[i], rest[j]] = [rest[j], rest[i]]
-  }
-  return first && ids.includes(first) ? [first, ...rest] : rest
+function mixedOrder(s: State, first: string | null) {
+  const tracks = s.settings.shuffleMode === 'similar' ? localGenres(lookupScope(s), s.tracks) : s.tracks
+  return mix(playOrder({ ...s, shuffle: false }), first, s.settings.shuffleMode, tracks, s.plays)
+}
+
+function hydrateShuffle(get: () => State, set: (patch: Partial<State>) => void) {
+  const s = get()
+  if (s.plays !== null || !['forgotten', 'discover'].includes(s.settings.shuffleMode)) return
+  void s.loadPlays().then(() => {
+    const now = get()
+    if (now.shuffle && now.shuffleOrder === s.shuffleOrder && now.currentId === s.currentId && now.plays?.length)
+      set({ shuffleOrder: mixedOrder(now, now.currentId), queueCursor: -1 })
+  }).catch(() => {})
 }
 
 /** Какой трек «назад»: предыдущий в порядке; в самом начале (или трек включили не из этого порядка) — что играло перед ним */
-export const previousId = (s: State): string | null => {
+const previousEntry = (s: State) => {
   const ids = playOrder(s)
-  const i = ids.indexOf(s.currentId ?? '')
-  const before = s.history[s.history.length - 1]
-  if ((i <= 0 || queueAt(s) !== s.currentId) && before) return before
-  return ids.length ? ids[(i - 1 + ids.length) % ids.length] : null
+  const lastPlayable = (list: string[], start: number) => {
+    for (let i = start; i >= 0; i--) if (canPlay(s, list[i])) return i
+    return -1
+  }
+  const pos = queuePosition(s)
+  const index = lastPlayable(ids, pos - 1)
+  const before = s.history[lastPlayable(s.history, s.history.length - 1)]
+  if ((index < 0 || queueAt(s) !== s.currentId) && before) return { id: before, index: ids.lastIndexOf(before, pos), history: true }
+  const i = index >= 0 ? index : lastPlayable(ids, ids.length - 1)
+  return i < 0 ? null : { id: ids[i], index: i, history: false }
 }
+export const previousId = (s: State): string | null => previousEntry(s)?.id ?? null
 
 /** С какого места основного порядка идёт очередь: обычно — играющий трек; играет вставленный «Играть следующим» —
  *  место, где очередь была до него */
 export const queueAt = (s: State): string | null =>
   s.queueAnchor && s.queueAnchor.for === s.currentId && playOrder(s).includes(s.queueAnchor.at) ? s.queueAnchor.at : s.currentId
 
-/** Что сыграет дальше: ручная очередь, потом основной порядок после текущего */
+export const queuePosition = (s: State) => {
+  const ids = playOrder(s)
+  const at = queueAt(s)
+  return ids[s.queueCursor] === at ? s.queueCursor : ids.indexOf(at ?? '')
+}
+
+function replicaOnline() {
+  const state = mesh.loadMesh()
+  return !!state && replicas.routes(state.server ?? state.library).length > 0
+}
+export const canPlay = (s: State, id: string, hasReplica = replicaOnline) =>
+  isHost || s.conn === 'online' || isPendingId(id) || !!dev?.isLocal(id) ||
+  (!s.syncInfo.paused && !s.locked && !s.viewAs && (s.peerCopies.has(id) || (!s.standalone && hasReplica())))
 /** Что сыграет дальше. wrap — с хвостом «по кругу» (после конца — начало): для воспроизведения; для показа «Дальше»
  *  круг не нужен — пройденное там всплывало снова в конце */
 export const upcoming = (s: State, n = 8, wrap = true) => {
   const ids = playOrder(s)
-  const i = ids.indexOf(queueAt(s) ?? '')
-  const rest = wrap ? [...ids.slice(i + 1), ...ids.slice(0, Math.max(0, i))] : ids.slice(i + 1)
-  return [...s.upNext, ...rest.filter((id) => !s.upNext.includes(id) && id !== s.currentId)].slice(0, n)
+  const i = queuePosition(s)
+  let available: boolean | undefined
+  const hasReplica = () => available ??= replicaOnline()
+  const manual = s.upNext.filter((id) => id !== s.currentId && canPlay(s, id, hasReplica))
+  const queued = new Set(manual)
+  if (manual.length >= n) return manual.slice(0, n)
+  const ahead = [...manual]
+  const end = wrap && i > 0 ? ids.length + i : ids.length
+  for (let k = i + 1; k < end && ahead.length < n; k++) {
+    const id = ids[k % ids.length]
+    if (!queued.has(id) && canPlay(s, id, hasReplica)) ahead.push(id)
+  }
+  return ahead
 }
 
 export const selectCurrent = (s: State) => s.tracks.find((t) => t.id === s.currentId) ?? null

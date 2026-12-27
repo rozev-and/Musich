@@ -16,6 +16,9 @@ export function uriToPath(uri: string): string {
   return /^\/[A-Za-z]:/.test(p) ? p.slice(1) : p
 }
 
+// Browser requests use fetch on Windows. The native HTTP bridge exists only on Android.
+export const CapacitorHttp = undefined
+
 export const Capacitor = {
   isNativePlatform: () => true,
   getPlatform: () => 'windows',

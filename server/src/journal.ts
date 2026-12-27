@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { canMove, replayLibraryMoves } from './libraryOrder.ts'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getSetting, nextSeq, setSetting, tx, type Db } from './db.ts'
@@ -84,6 +85,15 @@ const parse = <T>(s: string | null): T | null => {
 }
 const ovOf = (raw: string | null) => parse<Record<string, unknown>>(raw) ?? {}
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+export type Variant = { hash: string; size: number; format: string; selected?: [string, string] }
+export function fileVariant(e: Pick<SyncEvent, 'type' | 'value'>): Variant | undefined {
+  const v = e.value as Variant | undefined
+  if (e.type !== 'track.file' || !v || typeof v.hash !== 'string' || !/^[a-f0-9]{16}$/.test(v.hash) ||
+      typeof v.format !== 'string' || !/^[a-z0-9]{2,6}$/.test(v.format) || !Number.isSafeInteger(v.size) || v.size <= 0) return
+  if (v.selected !== undefined && (!Array.isArray(v.selected) || v.selected.length !== 2 ||
+    !v.selected.every((id) => typeof id === 'string' && id.length <= 120))) return
+  return v
+}
 const time = (iso: string | null | undefined, fallback: number) => {
   const t = iso ? Date.parse(iso) : NaN
   return Number.isFinite(t) ? t : fallback
@@ -98,6 +108,13 @@ const STR_FIELDS = new Set(['title', 'artist', 'album', 'name', 'description'])
 /** Значение события подходит полю? Кривое — храним (номера узла не рвутся), но к данным не применяем */
 const valueOk = (e: SyncEvent) => {
   const v = e.value
+  if (e.type === 'track.reset') {
+    if (['genre','lyrics','autoGain'].includes(e.field)) return v == null
+    if (e.field === 'year') return v == null || (Number.isInteger(v) && Number(v) >= 0 && Number(v) <= 9999)
+    return ['title','artist','album'].includes(e.field) && (v == null || (typeof v === 'string' && v.length <= 1000))
+  }
+  if (e.type === 'track.set' && e.field === 'lyrics') return typeof v === 'string' && v.length <= 150000 && !!v.trim() && !v.includes('\0')
+  if (e.type === 'track.set' && e.field === 'genre') return typeof v === 'string' && v.length <= 240
   if (v !== undefined && v !== null && JSON.stringify(v).length > 20_000) return false
   if (e.type === 'track.set' && STR_FIELDS.has(e.field)) return typeof v === 'string' && v.trim().length > 0 && v.length <= 1000
   if (e.type === 'track.set' && e.field === 'year') return v === null || (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 9999)
@@ -112,8 +129,6 @@ const parseHlc = (s: string) => {
 
 export class Journal {
   readonly node: string
-  // последний свой номер события — в журнале каждого пользователя
-  private readonly n = new Map<string, number>()
   private clock: { ms: number; c: number }
   // отпечатки своих картинок (по имени файла) — чтобы отдавать их по отпечатку
   private coverHashes = new Map<string, string>()
@@ -147,10 +162,9 @@ export class Journal {
   }
 
   private nextN(uid: string): number {
-    const cur =
-      this.n.get(uid) ?? (this.db.prepare('SELECT MAX(n) AS n FROM events WHERE user_id = ? AND node = ?').get(uid, this.node) as { n: number | null }).n ?? 0
-    this.n.set(uid, cur + 1)
-    return cur + 1
+    // Номер откатывается вместе с транзакцией. Пропуск заблокировал бы пересылку всему узлу.
+    const row = this.db.prepare('SELECT MAX(n) AS n FROM events WHERE user_id = ? AND node = ?').get(uid, this.node) as { n: number | null }
+    return (row.n ?? 0) + 1
   }
 
   private emit(uid: string, type: string, key: string, field: string, value: unknown, physical: number, withBase = true) {
@@ -160,9 +174,141 @@ export class Journal {
           | undefined)?.id ?? null)
       : null
     const n = this.nextN(uid)
+    const hlc = this.tick(physical)
     this.db
-      .prepare('INSERT INTO events (user_id, id, node, n, hlc, type, key, field, value, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(uid, `${this.node}:${n}`, this.node, n, this.tick(physical), type, key, field, value === undefined ? null : JSON.stringify(value), base)
+      .prepare('INSERT INTO events (user_id, id, node, n, hlc, type, key, field, value, base, replay_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(uid, `${this.node}:${n}`, this.node, n, hlc, type, key, field, value === undefined ? null : JSON.stringify(value), base, Number(type === 'library.move'))
+    return hlc
+  }
+
+  move(uid: string, id: string, after: string | null): boolean {
+    this.flush()
+    return tx(this.db, () => {
+      if (!canMove(this.db, uid, id, after)) return false
+      this.emit(uid, 'library.move', id, 'order', { after }, Date.now())
+      replayLibraryMoves(this.db, uid)
+      return true
+    })
+  }
+
+  // Удаление знает, какие правки уже были видны автору. Сравнение времени
+  // разных устройств здесь потеряло бы правку с отстающими часами.
+  deleteConflicts(uid: string) {
+    const result: { winner: SyncEvent; other: SyncEvent }[] = []
+    const deletes = this.db.prepare(`SELECT id,node,n,hlc,type,key,field,value,base FROM events d
+      WHERE user_id=? AND type='track.delete' AND value IS NOT NULL AND id=(
+        SELECT id FROM events WHERE user_id=d.user_id AND key=d.key AND field='status'
+        ORDER BY hlc DESC,node DESC,n DESC LIMIT 1)`).all(uid) as unknown as (SyncEvent & { value: string })[]
+    if (!deletes.length) return result
+    const active = new Map(deletes.map((e) => [e.key, { ...e, value: parse<{seen?: Record<string, number>}>(e.value) }]))
+    const edits = this.db.prepare(`SELECT id,node,n,hlc,type,key,field,value,base FROM events WHERE user_id=? AND
+      (type IN ('like.set','playlist.add','track.file') OR (type='track.set' AND field IN ('title','artist','album','year','genre','lyrics')))
+      ORDER BY hlc DESC,node DESC,n DESC`).iterate(uid) as unknown as Iterable<SyncEvent & { value: string | null }>
+    for (const raw of edits) {
+      const value = parse<{ track?: string }>(raw.value)
+      const id = raw.type === 'playlist.add' ? value?.track : raw.key
+      if (!id) continue
+      const del = active.get(id)
+      const seen = del?.value?.seen
+      if (!del || !seen || del.node === raw.node || raw.n <= (seen[raw.node] ?? seen['srv-' + raw.node] ?? 0)) continue
+      const other = { ...raw, value }
+      if (!valueOk(other)) continue
+      result.push({ winner: del, other })
+      active.delete(id)
+      if (!active.size) break
+    }
+    return result
+  }
+
+  // Одно поле, одна предыдущая версия, два автора. Ответ на более новую
+  // версию уже снимает спор. В интерфейс отдаём только пары разных значений.
+  conflicts(uid: string) {
+    this.flush()
+    const rows = this.db.prepare(`SELECT id,node,n,hlc,type,key,field,value,base FROM events
+      WHERE user_id=? AND (type IN ('library.move','like.set','track.file') OR
+        (type='track.set' AND field IN ('title','artist','album','year','genre','lyrics')) OR
+        (type='playlist.set' AND field IN ('name','description','position')))
+      ORDER BY hlc DESC,node DESC,n DESC`).iterate(uid) as unknown as Iterable<SyncEvent & { value: string | null }>
+    const current = new Map<string, SyncEvent>()
+    const result = this.deleteConflicts(uid)
+    const seen = new Set<string>()
+    for (const row of rows) {
+      const key = row.key + '/' + row.field
+      if (seen.has(key)) continue
+      const e = { ...row, value: parse<unknown>(row.value) }
+      if (!valueOk(e)) continue
+      if (e.type === 'track.file' && !fileVariant(e)) continue
+      const winner = current.get(key)
+      if (!winner) { current.set(key, e); continue }
+      const parent = (id: string | null) => id?.replace(/^srv-([\w-]{12}:)/, '$1')
+      if (winner.type !== e.type || winner.node === e.node || parent(winner.base) !== parent(e.base) || same(winner.value, e.value)) continue
+      if (e.type === 'track.file' && fileVariant(winner)?.hash === fileVariant(e)?.hash) continue
+      seen.add(key)
+      result.push({ winner, other: e })
+    }
+    return result
+  }
+
+  resolve(uid: string, latest: string, choice: string, alternative?: string) {
+    const pair = this.conflicts(uid).find((p) => p.winner.id === latest)
+    if (!pair || (alternative && pair.other.id !== alternative)) return false
+    const chosen = [pair.winner, pair.other].find((e) => e.id === choice)
+    if (!chosen) return false
+    let node = getSetting(this.db, 'mesh-resolver')
+    if (!node) {
+      node = 'mesh-' + randomUUID()
+      setSetting(this.db, 'mesh-resolver', node)
+    }
+    const n = (this.vector(uid)[node] ?? 0) + 1
+    const event: SyncEvent = { ...chosen, id: node + ':' + n, node, n, base: latest, hlc: this.tick(Date.now()) }
+    if (pair.winner.type === 'track.delete') {
+      if (alternative !== pair.other.id) return false
+      const drop = choice === latest
+      event.key = pair.winner.key
+      event.type = drop ? 'track.delete' : 'track.restore'
+      event.field = 'status'
+      event.value = drop ? { seen: this.vector(uid) } : undefined
+    } else if (chosen.type === 'track.file') {
+      if (alternative !== pair.other.id) return false
+      event.value = { ...fileVariant(chosen), selected: [latest, alternative] }
+    }
+    return this.push(uid, [event], true).stored === 1
+  }
+
+  meshState(uid: string, since?: number, peers?: number) {
+    this.flush()
+    const row = this.db.prepare('SELECT MAX(hlc) AS hlc FROM events WHERE user_id = ?').get(uid) as { hlc: string | null }
+    const nodes = this.db.prepare("SELECT node, MAX(n) AS n FROM events WHERE user_id = ? AND node GLOB 'mesh-*' GROUP BY node").all(uid) as { node: string; n: number }[]
+    const vector = Object.fromEntries(nodes.map((r) => [r.node, r.n]))
+    const waiting = this.db.prepare(`SELECT e.node, MIN(e.n) AS n FROM mesh_work w JOIN events e
+      ON e.user_id=w.user_id AND e.id=w.event_id WHERE w.user_id=? GROUP BY e.node`).all(uid) as { node: string; n: number }[]
+    for (const w of waiting) if (Object.hasOwn(vector, w.node)) vector[w.node] = w.n - 1
+    const origin = this.nextN(uid) - 1
+    // В телефон передаём только события библиотеки. Пропуски сохраняют нумерацию
+    // без раскрытия содержимого настроек или сведений о локальных копиях.
+    const relay = since !== undefined && origin > since ? this.db.prepare(`SELECT n,hlc,type,key,field,value,base FROM events
+      WHERE user_id=? AND node=? AND n>? ORDER BY n`).all(uid, this.node, Math.max(since, origin - 512)).map((r) => {
+        const type = String(r.type)
+        const pos = { n: r.n, hlc: r.hlc }
+        if (!['library.move','play','like.set','track.add','track.set','track.reset','track.file','track.delete','track.restore','track.purge','cover.set','cover.clear',
+          'playlist.create','playlist.delete','playlist.set','playlist.add','playlist.remove','playlist.move'].includes(type)) return pos
+        const value = r.value === null ? undefined : JSON.parse(String(r.value))
+        return { ...pos, type, key: r.key, field: r.field, value, base: r.base }
+      }) : undefined
+    // Устройство могло увидеть правку через сервер до прямого соединения с автором.
+    // Сохраняем исходную нумерацию, чтобы оно могло передать правку дальше.
+    const tail = peers !== undefined && peers < Object.values(vector).reduce((a,b) => a + b, 0)
+      ? this.db.prepare(`SELECT id,node,n,hlc,type,key,field,value,base FROM events WHERE user_id=? AND node GLOB 'mesh-*'
+          AND type IN ('library.move','play','like.set','track.add','track.set','track.reset','track.file','track.delete','track.restore','track.purge','cover.set','cover.clear',
+          'playlist.create','playlist.delete','playlist.set','playlist.add','playlist.remove','playlist.move')
+          ORDER BY rowid DESC LIMIT 512`).all(uid).reverse()
+        .filter((r) => Number(r.n) <= (vector[String(r.node)] ?? 0))
+        .map((r) => ({ ...r, value: r.value === null ? undefined : JSON.parse(String(r.value)) }))
+      : undefined
+    // При удалении клиент должен знать и о правках, пришедших со второго сервера.
+    const sources = Object.fromEntries(Object.entries(this.vector(uid)).filter(([k]) => k !== this.node && !k.startsWith('mesh-')))
+    const trashIds = this.db.prepare('SELECT track_id FROM trash WHERE user_id=?').all(uid).map(r => r.track_id as string)
+    return { node: this.node, user: uid, hlc: row.hlc, vector, sources, version: 2, trackDetails: true, trashIds, origin, relay, tail }
   }
 
   private coverHash(file: string): string | null {
@@ -234,7 +380,7 @@ export class Journal {
         if (h.hash !== cur) add(last, 'track.file', t.id, 'file', { hash: h.hash })
       }
       if (cur !== orig) add(last, 'track.file', t.id, 'file', { hash: cur, size: t.size, format: t.format, duration: t.duration, fileName: t.file_name, ...fileTags('cur') })
-      for (const k of OV_FIELDS) if (k in ov) add(last, 'track.set', t.id, k, ov[k])
+      for (const k of [...OV_FIELDS, 'genre', 'lyrics']) if (k in ov) add(last, 'track.set', t.id, k, ov[k])
       if (t.auto_gain !== null) add(last, 'track.set', t.id, 'autoGain', t.auto_gain)
       if (t.status === 'deleted' && !t.unlinked) {
         const tr = trashOf.get(t.id) as { deleted_at: string } | undefined
@@ -311,8 +457,19 @@ export class Journal {
 
   private apply(r: Pending, uid: string) {
     const at = time(r.at, Date.now())
-    const ev = (type: string, key: string, field: string, value?: unknown) =>
-      this.emit(uid, type, key, field, value, at, !['play', 'copy', 'tracks'].includes(field))
+    const ev = (type: string, key: string, field: string, value?: unknown) => {
+      if (type === 'track.delete') value = { seen: this.vector(uid) }
+      if (['track.delete', 'track.restore', 'cover.set', 'cover.clear'].includes(type)) {
+        const last = this.db.prepare('SELECT type,value FROM events WHERE user_id=? AND key=? AND field=? ORDER BY hlc DESC,node DESC,n DESC LIMIT 1')
+          .get(uid, key, field) as { type: string; value: string | null } | undefined
+        if (last?.type === type && (type !== 'cover.set' || parse<{hash:string}>(last.value)?.hash === (value as {hash:string}).hash)) return
+      }
+      const hlc = this.emit(uid, type, key, field, value, at, !['play', 'copy', 'tracks'].includes(field))
+      // Начальная расстановка закреплена миграцией. Новые файлы ставим по времени
+      // первого добавления, независимо от порядка доставки копий.
+      if (type === 'track.add' && r.op === 'insert')
+        this.db.prepare("UPDATE tracks SET order_born=? WHERE user_id=? AND id=? AND order_born='~'").run(hlc, uid, key)
+    }
     switch (r.entity) {
       case 'track':
         return this.applyTrack(r, uid, ev)
@@ -329,11 +486,17 @@ export class Journal {
       }
       case 'trash': {
         // корзина очистилась: трек, который всё ещё удалён, стёрт насовсем
-        const t = this.db.prepare('SELECT status, unlinked, hash, id FROM tracks WHERE id = ?').get(r.key) as
+        const t = this.db.prepare('SELECT status, unlinked, hash, id FROM tracks WHERE id = ? AND user_id = ?').get(r.key, uid) as
           | { status: string; unlinked: number; hash: string | null; id: string }
           | undefined
         if (t?.status === 'deleted' && !t.unlinked) {
-          ev('track.purge', r.key, 'status')
+          // На репликах корзина привязана к времени исходного удаления.
+          const deletion = this.db.prepare("SELECT type,hlc FROM events WHERE user_id=? AND key=? AND field='status' ORDER BY hlc DESC,node DESC,n DESC LIMIT 1").get(uid, r.key)
+          if (deletion?.type === 'track.delete') {
+            const deletedAt = String(deletion.hlc).split('/')[0]
+            if (!this.db.prepare("SELECT 1 FROM events WHERE user_id=? AND key=? AND field='purge' AND value=?").get(uid, r.key, JSON.stringify(deletedAt)))
+              ev('track.purge', r.key, 'purge', deletedAt)
+          }
           ev('copy.drop', t.hash ?? t.id, 'copy')
         }
         return
@@ -381,7 +544,7 @@ export class Journal {
     const oo = ovOf(o.ov)
     const no = ovOf(n.ov)
     for (const k of new Set([...Object.keys(oo), ...Object.keys(no)])) {
-      if (!(k in no)) ev('track.reset', r.key, k)
+      if (!(k in no)) ev('track.reset', r.key, k, OV_FIELDS.find((field) => field === k) ? n[k as typeof OV_FIELDS[number]] : undefined)
       else if (!same(oo[k], no[k])) ev('track.set', r.key, k, no[k])
     }
     if (o.autoGain !== n.autoGain) n.autoGain === null ? ev('track.reset', r.key, 'autoGain') : ev('track.set', r.key, 'autoGain', n.autoGain)
@@ -486,7 +649,7 @@ export class Journal {
    * применении триггеры складывают в journal_pending — их убираем, иначе чужое событие стало бы ещё и своим.
    * Метки из будущего (часы устройства убежали больше чем на час) не принимаем: они сдвинули бы часы всем
    */
-  push(uid: string, events: SyncEvent[]): { stored: number; applied: number; rejected: number } {
+  push(uid: string, events: SyncEvent[], mesh = false): { stored: number; applied: number; rejected: number } {
     this.flush() // свои изменения — событиями до чужих
     const top = new Map(Object.entries(this.vector(uid)))
     const known = this.db.prepare('SELECT 1 FROM events WHERE user_id = ? AND id = ?')
@@ -496,6 +659,8 @@ export class Journal {
     let stored = 0
     let applied = 0
     let rejected = 0
+    let replay = false
+    const playlists = new Set<string>()
     // по каждому узлу — по возрастанию номера
     const sorted = [...events].sort((a, b) => (a.node === b.node ? a.n - b.n : a.node < b.node ? -1 : 1))
     tx(this.db, () => {
@@ -521,11 +686,57 @@ export class Journal {
           rejected++
           continue
         }
+        if (e.type === 'library.move') {
+          const after = (e.value as { after?: unknown } | null)?.after
+          if (e.field !== 'order' || e.key === after || (after !== null && (typeof after !== 'string' || !after))) {
+            rejected++
+            continue
+          }
+          const ready = canMove(this.db, uid, e.key, after)
+          this.db.prepare('UPDATE events SET replay_order = ? WHERE user_id = ? AND id = ?').run(ready ? 1 : 2, uid, e.id)
+          if (ready) {
+            replay = true
+            applied++
+          }
+          continue
+        }
+        if (mesh && e.type === 'track.add') {
+          if (this.db.prepare('UPDATE tracks SET order_born=? WHERE user_id=? AND id=? AND order_born>?')
+            .run(e.hlc, uid, e.key, e.hlc).changes) replay = true
+          continue
+        }
+        if (mesh && e.type === 'track.file' && e.field === 'file' && fileVariant(e)?.selected) {
+          this.db.prepare('INSERT INTO mesh_work (user_id,event_id) VALUES (?,?)').run(uid, e.id)
+          continue
+        }
+        if (mesh && latest && ['track.set', 'track.reset', 'like.set', 'play', 'track.file'].includes(e.type) &&
+            !this.db.prepare("SELECT 1 FROM tracks WHERE user_id=? AND id=? AND status='available'").get(uid, e.key)) {
+          this.db.prepare('INSERT INTO mesh_work (user_id,event_id) VALUES (?,?)').run(uid, e.id)
+          continue
+        }
+        if (mesh && e.type === 'track.purge' && e.field === 'purge' && /^[0-9a-f]{16}$/.test(e.key) &&
+            typeof e.value === 'string' && Number.isFinite(Date.parse(e.value))) {
+          this.db.prepare('INSERT INTO mesh_work (user_id,event_id) VALUES (?,?)').run(uid, e.id)
+          continue
+        }
+        if (mesh && ['track.delete', 'track.restore', 'cover.set', 'cover.clear'].includes(e.type)) {
+          const cover = e.type.startsWith('cover.')
+          const image = e.value as { hash?: string; mime?: string } | null
+          const invalidImage = e.type === 'cover.set' && (!/^[0-9a-f]{16}$/.test(image?.hash ?? '') ||
+            !['image/png', 'image/jpeg', 'image/webp'].includes(image?.mime ?? ''))
+          if (cover ? invalidImage || e.field !== '' || !/^(track|album|artist|playlist):.+/.test(e.key) : e.field !== 'status' || !/^[0-9a-f]{16}$/.test(e.key)) {
+            rejected++
+            continue
+          }
+          this.db.prepare('INSERT INTO mesh_work (user_id,event_id) VALUES (?,?)').run(uid, e.id)
+          continue
+        }
+        if (e.type.startsWith('playlist.')) playlists.add(e.key)
         // одно событие не применилось (ошибка базы) — откатываем только его, остальной пакет идёт дальше
         if (latest) {
           this.db.exec('SAVEPOINT ev')
           try {
-            if (this.applyForeign(uid, e, new Date(h.ms).toISOString())) applied++
+            if ((mesh || e.type !== 'track.file') && this.applyForeign(uid, e, new Date(h.ms).toISOString())) applied++
             this.db.exec('RELEASE ev')
           } catch {
             this.db.exec('ROLLBACK TO ev')
@@ -534,14 +745,68 @@ export class Journal {
           }
         }
       }
+      if (replay) replayLibraryMoves(this.db, uid)
+      for (const key of playlists) this.foldPlaylist(uid, key)
       this.db.prepare('DELETE FROM journal_pending WHERE id > ?').run(mark)
     })
     return { stored, applied, rejected }
   }
 
+  // Действия разных авторов могут прийти раньше создания или в обратной очереди.
+  retryMetadata(uid: string, id: string) {
+    const row = this.db.prepare('SELECT * FROM events WHERE user_id=? AND id=?').get(uid, id) as unknown as SyncEvent & { value: string | null }
+    if (!row) return false
+    const track = this.db.prepare('SELECT status,unlinked FROM tracks WHERE user_id=? AND id=?').get(uid, row.key)
+    if (track?.status === 'deleted' && !track.unlinked &&
+        !this.db.prepare('SELECT 1 FROM trash WHERE user_id=? AND track_id=?').get(uid, row.key)) return true
+    // Прослушивание уже в журнале. Удалённый трек не должен удерживать подтверждение всего узла.
+    if (row.type === 'play' && track?.status === 'deleted') return true
+    if (track?.status !== 'available') return false
+    tx(this.db, () => {
+      const mark = this.db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM journal_pending').get()!.m
+      this.applyForeign(uid, { ...row, value: parse(row.value) }, row.hlc.split('/')[0])
+      this.db.prepare('DELETE FROM journal_pending WHERE id > ?').run(mark)
+    })
+    return true
+  }
+
+  private foldPlaylist(uid: string, key: string) {
+    const row = this.db.prepare('SELECT track_ids,deleted FROM playlists WHERE id=? AND user_id=?').get(key, uid)
+    if (!row) return
+    const events = this.db.prepare(`SELECT type,field,value,hlc FROM events WHERE user_id=? AND key=? AND type GLOB 'playlist.*'
+      ORDER BY hlc,node,n`).all(uid, key) as { type: string; field: string; value: string | null; hlc: string }[]
+    let active = false
+    let name = '', description = ''
+    let position: number | null = null
+    const ids: string[] = []
+    for (const e of events) {
+      const v = parse<unknown>(e.value)
+      const op = (v ?? {}) as { name?: string; description?: string; track?: string; after?: string }
+      if (e.type === 'playlist.create' && typeof op.name === 'string') {
+        active = true
+        ids.length = 0
+        name = op.name
+        description = typeof op.description === 'string' ? op.description : ''
+      } else if (e.type === 'playlist.delete') active = false
+      else if (!active) continue
+      else if (e.type === 'playlist.set') {
+        if (e.field === 'name' && typeof v === 'string') name = v
+        if (e.field === 'description' && typeof v === 'string') description = v
+        if (e.field === 'position' && typeof v === 'number') position = v
+      } else if (typeof op.track === 'string' && ['playlist.add','playlist.remove','playlist.move'].includes(e.type)) {
+        const old = ids.indexOf(op.track)
+        if (old >= 0) ids.splice(old, 1)
+        if (e.type !== 'playlist.remove') ids.splice(op.after == null ? 0 : ids.indexOf(op.after) + 1 || ids.length, 0, op.track)
+      }
+    }
+    if (!name) return
+    this.db.prepare(`UPDATE playlists SET name=?,description=?,position=COALESCE(?,position),track_ids=?,deleted=?,updated_at=?,seq=?
+      WHERE user_id=? AND id=?`).run(name, description, position, JSON.stringify(ids), Number(!active), events.at(-1)!.hlc.split('/')[0], nextSeq(this.db), uid, key)
+  }
+
   /** Событие по полю — позже всех известных о том же? Добавления в плейлист, прослушивания и т.п. применяются всегда */
   private isLatest(uid: string, e: SyncEvent): boolean {
-    if (['play', 'copy', 'tracks', ''].includes(e.field)) return true
+    if (['play', 'copy', 'tracks', 'order', ''].includes(e.field)) return true
     const last = this.db
       .prepare('SELECT hlc, node FROM events WHERE user_id = ? AND key = ? AND field = ? ORDER BY hlc DESC, node DESC LIMIT 1')
       .get(uid, e.key, e.field) as
@@ -573,7 +838,46 @@ export class Journal {
       case 'play': {
         if (!track) return false
         const p = (v ?? {}) as { at?: string; source?: string }
-        this.db.prepare('INSERT INTO plays (track_id, played_at, source, user_id) VALUES (?, ?, ?, ?)').run(e.key, p.at ?? at, p.source ?? null, uid)
+        if (!this.db.prepare('SELECT 1 FROM plays WHERE user_id=? AND track_id=? AND played_at=?').get(uid, e.key, p.at ?? at))
+          this.db.prepare('INSERT INTO plays (track_id, played_at, source, user_id) VALUES (?, ?, ?, ?)').run(e.key, p.at ?? at, p.source ?? null, uid)
+        return true
+      }
+      case 'track.file': {
+        // Переносим видимые теги без перезаписи локального файла или его номера.
+        if (!track || !v || typeof v !== 'object') return false
+        const ov = ovOf(track.ov)
+        let changed = false
+        for (const field of ['title','artist','album','year']) {
+          if (!(field in v) || field in ov) continue
+          const value = v[field]
+          if (!valueOk({ ...e, type: 'track.set', field, value })) continue
+          this.db.prepare(`UPDATE tracks SET ${field}=?, seq=? WHERE user_id=? AND id=?`).run(value as string | number | null, seq(), uid, e.key)
+          changed = true
+        }
+        return changed
+      }
+      case 'track.reset': {
+        if (!track || !valueOk(e)) return false
+        if (e.field === 'autoGain') {
+          this.db.prepare('UPDATE tracks SET auto_gain=NULL, seq=? WHERE user_id=? AND id=?').run(seq(), uid, e.key)
+          return true
+        }
+        const ov = ovOf(track.ov)
+        const col = OV_FIELDS.find((field) => field === e.field)
+        if (col) {
+          // Старые узлы присылали сброс без исходного значения.
+          let original = v
+          if (original == null && (col !== 'year' || v === undefined)) {
+            const base = this.db.prepare("SELECT value FROM events WHERE user_id=? AND key=? AND type IN ('track.file','track.add') ORDER BY hlc DESC,node DESC,n DESC")
+              .all(uid, e.key).map(row => parse<Record<string, unknown>>(String(row.value))).find(data => data && col in data)
+            original = base?.[col] as string | number | null
+          }
+          if (col === 'year' ? original == null || Number.isInteger(original) : typeof original === 'string')
+            this.db.prepare(`UPDATE tracks SET ${col}=? WHERE user_id=? AND id=?`).run(original as string | number ?? null, uid, e.key)
+        }
+        delete ov[e.field]
+        this.db.prepare('UPDATE tracks SET ov=?, seq=? WHERE user_id=? AND id=?')
+          .run(Object.keys(ov).length ? JSON.stringify(ov) : null, seq(), uid, e.key)
         return true
       }
       case 'track.set': {
@@ -581,6 +885,11 @@ export class Journal {
         if (e.field === 'autoGain') {
           if (typeof v !== 'number') return false
           this.db.prepare('UPDATE tracks SET auto_gain = ?, seq = ? WHERE id = ?').run(Math.round(v * 10) / 10, seq(), e.key)
+          return true
+        }
+        if (e.field === 'genre' || e.field === 'lyrics') {
+          const updated = { ...ovOf(track.ov), [e.field]: v }
+          this.db.prepare('UPDATE tracks SET ov=?, seq=? WHERE user_id=? AND id=?').run(JSON.stringify(updated), seq(), uid, e.key)
           return true
         }
         const col = ({ title: 'title', artist: 'artist', album: 'album', year: 'year' } as Record<string, string | undefined>)[e.field]

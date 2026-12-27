@@ -74,7 +74,7 @@ const lookup = (lang: Lang, key: string) =>
 // Только эти разделы (про телефоны вообще — «Экосистема», входы — не трогаем) и только там, где слово меняется без
 // перестройки фразы: русский (корень один во всех падежах) и английский
 const DESKTOP = import.meta.env.VITE_PLATFORM === 'desktop'
-const ownDevice = /^(space|sync|solo|dev|store|scope|merge)\.|^(share\.noFile|home\.onPhoneOf|set\.keepWhat|toast\.uploadCancelled|acc\.foreignPending)$/
+const ownDevice = /^(space|sync|solo|dev|store|scope|merge)\.|^(share\.noFile|home\.onPhoneOf|set\.keepWhat|toast\.uploadCancelled|acc\.foreignPending|acc\.deleteHere(?:Ask|Server|Solo)?)$/
 const SWAP: Partial<Record<Lang, [RegExp, string][]>> = {
   ru: [[/телефон/g, 'компьютер'], [/Телефон/g, 'Компьютер']],
   en: [[/\bphone\b/g, 'computer'], [/\bPhone\b/g, 'Computer']],

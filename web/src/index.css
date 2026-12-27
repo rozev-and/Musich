@@ -80,6 +80,8 @@
   --font-sans: var(--user-font, var(--theme-font, "Inter Variable")), var(--font-script), ui-sans-serif, system-ui, sans-serif;
   /* Doto — только латиница и цифры: им пишем числа и логотип */
   --font-dot: var(--user-font, "Doto"), "JetBrains Mono", var(--font-script), monospace;
+  --font-number: var(--ui-digits-font, "Doto"), "JetBrains Mono", var(--font-script), monospace;
+  --font-number-detail: var(--ui-digits-font, "JetBrains Mono"), var(--font-script), monospace;
   --font-mono: var(--user-font, "JetBrains Mono"), var(--font-script), ui-monospace, monospace;
   /* логотип всегда точечный, какой бы шрифт ни выбрали */
   --font-logo: "Doto", "JetBrains Mono", monospace;
@@ -110,6 +112,7 @@ html, body, #root { height: 100%; }
 /* Телефон: приложение рисуется во весь экран, под строкой состояния и полоской жестов (viewport-fit=cover) —
    отступаем на их высоту. В браузере на ПК env() — ноль, ничего не меняется */
 :root {
+  --dock-space: calc(3rem + 36px + var(--safe-bottom));
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
@@ -133,6 +136,17 @@ body {
   transition: background-color .3s, color .3s;
 }
 
+/* Список занимает всю колонку и уезжает под плеер. В самом конце остаётся
+   достаточно места, чтобы последняя строка и её кнопки были над ним. */
+.app-scroll {
+  --tail: calc(var(--dock-space) + var(--player-height, 0px) + .75rem);
+  padding-bottom: var(--tail);
+  scroll-padding-bottom: var(--tail);
+}
+@media (width >= 48rem) {
+  .app-scroll { --tail: calc(var(--player-height, 0px) + 1rem); }
+}
+
 /* Маленькие подписи капсом — фирменная деталь */
 .label {
   font-family: var(--font-mono);
@@ -140,6 +154,11 @@ body {
   letter-spacing: .12em;
   text-transform: uppercase;
 }
+/* Основной шрифт подставляется только для выбранных групп. */
+[data-font-digits='interface'] { --ui-digits-font: var(--user-font, var(--theme-font, "Inter Variable")); }
+[data-font-digits='default'] { --ui-digits-font: initial; }
+.block-title { font-family: var(--block-title-font, "JetBrains Mono"), var(--font-script), monospace; }
+[data-font-headings='interface'] { --block-title-font: var(--user-font, var(--theme-font, "Inter Variable")); }
 
 /* круглое остаётся круглым при любом скруглении, кроме 0: тогда острые углы у всего, и у пилюль тоже */
 .rounded-full { border-radius: calc(9999px * var(--rk, 1)); }
@@ -154,29 +173,115 @@ body {
   border-radius: calc(var(--radius-widget) * var(--rk, 1));
   box-shadow: inset 0 0 0 1px var(--widget-border);
 }
-/* блоки, под которыми едет содержимое (мини-плеер, нижнее меню, плеер на ПК): прозрачность та же,
-   а размытие нужно — иначе сквозь них читались бы строки списка */
-.widget.float, .widget.fixed { backdrop-filter: var(--widget-blur, none); }
-/* окна поверх страницы всегда плотные — под ними и так затемнение */
-.widget.solid { background: var(--card); backdrop-filter: none; }
-/* выпадающие меню и окошки поверх содержимого: при прозрачных блоках они сливались бы с тем, что под ними —
-   не прозрачнее 92% и всегда с размытием */
-.widget.absolute, .widget.sticky {
-  background: color-mix(in srgb, var(--card) max(var(--widget-opacity, 100%), 92%), transparent);
-  backdrop-filter: blur(24px);
+/* Закреплённые панели и окна читаются даже при прозрачности карточек 100%. */
+.widget:is(.search-panel, .float, .fixed, .sticky, .solid, .absolute) {
+  background-color: var(--card);
 }
 
-/* полосы прокрутки — тонкие и в цвет темы (новый Chrome смотрит на эти свойства, а не на ::-webkit-scrollbar) */
-* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent; }
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: #8885; border-radius: 8px; }
-::-webkit-scrollbar-track { background: transparent; }
-/* телефон и планшет: полосы прокрутки не нужны — листают пальцем, а место они съедают.
-   Узкий экран (вид телефона, в том числе в браузере на ПК) — тоже без них */
-@media (pointer: coarse), (max-width: 639px) {
-  * { scrollbar-width: none; }
-  ::-webkit-scrollbar { display: none; }
+/* Блики на самой заливке: без дополнительных слоёв, фильтров и перехвата жестов в списках.
+   Интенсивность зависит от цвета текста блока, чтобы кромка читалась и на белых темах. */
+/* У обычных карточек ползунок по-прежнему может убрать заливку полностью. */
+:root[data-liquid-glass='on'] .widget:not(:is(.float,.fixed,.sticky,.absolute,.solid,.search-panel)) {
+  background-color: color-mix(in srgb, var(--card) calc(var(--widget-opacity, 100%) * .72), transparent);
 }
+:root[data-liquid-glass='on'] .widget,
+:root[data-liquid-glass='on']:not([data-saver='on']) .library-search::before {
+  background-image:
+    radial-gradient(ellipse 85% 130px at 5% 0%, rgb(255 255 255 / .095), transparent 76%),
+    linear-gradient(155deg, rgb(255 255 255 / .025), transparent 47%, rgb(0 0 0 / .035));
+  box-shadow:
+    var(--tw-ring-shadow, 0 0 transparent),
+    inset 0 1px 0 rgb(255 255 255 / .26),
+    inset 0 0 0 1px color-mix(in srgb, var(--widget-fg) 12%, transparent),
+    inset 0 -1px 1px rgb(0 0 0 / .09),
+    0 3px 10px rgb(0 0 0 / .055);
+}
+:root[data-liquid-glass='on'] .row-lazy.bg-card-2 {
+  background-color: color-mix(in srgb, var(--card-2) 53%, transparent);
+  background-image: linear-gradient(170deg, rgb(255 255 255 / .06), transparent 65%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .15), inset 0 -1px 0 rgb(0 0 0 / .08);
+}
+.widget[data-glass-host] {
+  --glass-tint: var(--card);
+  isolation: isolate;
+}
+.widget.float { position: relative; }
+/* Общая заливка и размытие поиска, мини-плеера и нижнего меню. */
+:root[data-liquid-glass='on']:not([data-saver='on']) .widget:is(.float,.fixed,.absolute,.sticky,.search-panel),
+:root[data-liquid-glass='on']:not([data-saver='on']) .library-search::before {
+  background-color: color-mix(in srgb, var(--card) 68%, transparent);
+  backdrop-filter: blur(12px) saturate(145%);
+}
+/* Меню и поиск размывают один и тот же список. Если фильтр применить
+   к родителю меню, браузер ограничит область размытия его содержимым. */
+:root[data-liquid-glass='on']:not([data-saver='on']) .widget.library-search {
+  isolation: isolate;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+:root[data-liquid-glass='on']:not([data-saver='on']) .library-search::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.library-menu {
+  max-height: min(68dvh, calc(100dvh - 9rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.app-scroll .view-in:has(.library-menu) { animation: none; }
+.app-scroll .sticky:has(.library-menu) { z-index: 31; }
+:root[data-liquid-glass='on']:not([data-saver='on']) .widget.library-menu.absolute {
+  background-color: color-mix(in srgb, var(--card) 83%, transparent);
+  backdrop-filter: blur(18px) saturate(145%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .35), 0 12px 36px rgb(0 0 0 / .17);
+}
+@supports not (backdrop-filter: blur(1px)) {
+  :root[data-liquid-glass='on']:not([data-saver='on']) .widget.library-menu.absolute,
+  :root[data-liquid-glass='on']:not([data-saver='on']) .library-search::before { background-color: var(--card); }
+}
+
+/* На однотонном фоне добавляем мягкий отражённый цвет темы под карточками.
+   Блики и глубина общие для плиток и больших блоков. */
+:root[data-liquid-glass='on'] .home-grid {
+  position: relative;
+  isolation: isolate;
+  --reflection: var(--sel, var(--red));
+  --shine: .36;
+}
+:root[data-liquid-glass='on'][data-theme='dark'] .home-grid { --shine: .12; }
+:root[data-liquid-glass='on'] .home-grid .widget:not(.solid,.absolute,.fixed,.float,.sticky) {
+  background-color: color-mix(in srgb, var(--card) calc(var(--widget-opacity, 100%) * .52), transparent);
+  background-image:
+    radial-gradient(ellipse 95% 105% at 0% 0%, rgb(255 255 255 / var(--shine)), transparent 72%),
+    linear-gradient(145deg, transparent 35%, color-mix(in srgb, var(--reflection) 6%, transparent) 82%, rgb(255 255 255 / .06));
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / .48),
+    inset 1px 0 1px rgb(255 255 255 / .14),
+    inset 0 -1px 2px rgb(0 0 0 / .09),
+    inset 0 0 0 1px color-mix(in srgb, var(--widget-fg) 9%, transparent),
+    0 4px 12px rgb(0 0 0 / .07);
+}
+:root[data-liquid-glass='on']:not([data-saver='on']) .home-grid .widget {
+  backdrop-filter: blur(.8px) saturate(155%);
+}
+:root[data-liquid-glass='on'] .glass-control:not(:where(.player-solid *)) {
+  background-color: color-mix(in srgb, var(--glass-base, var(--card-3)) 56%, transparent);
+  background-image: linear-gradient(145deg, rgb(255 255 255 / .15), transparent 52%, rgb(0 0 0 / .06));
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / .3), inset 0 -1px 1px rgb(0 0 0 / .14);
+  backdrop-filter: blur(9px) saturate(145%);
+}
+:root[data-liquid-glass='on'] .glass-play:not(:where(.player-solid *)) { --glass-base: var(--red); background-color: color-mix(in srgb, var(--red) 85%, transparent); }
+.glass-heart { --glass-base: black; }
+.glass-heart[aria-pressed='true'] { --glass-base: white; }
+:root[data-saver='on'] .glass-control { backdrop-filter: none; }
+
+/* полосы прокрутки не показываем нигде (ни на телефоне, ни на ПК): листается колесом, пальцем и тачпадом как обычно */
+* { scrollbar-width: none; }
+::-webkit-scrollbar { display: none; }
 
 @keyframes blink { 50% { opacity: .25; } }
 .blink { animation: blink 1.2s steps(2) infinite; }
@@ -203,7 +308,15 @@ body {
 .card-out-next { animation: card-out-next .36s cubic-bezier(.2,.8,.2,1) both; }
 .card-out-prev { animation: card-out-prev .36s cubic-bezier(.2,.8,.2,1) both; }
 
+.player-record {
+  background: radial-gradient(circle, transparent 68%, #030303 69%),
+    repeating-radial-gradient(circle, transparent 0 2px, #ffffff12 2px 3px),
+    conic-gradient(from 25deg, #09090b, #333338 12%, #09090b 24%, #18181c 42%, #09090b 50%, #333338 62%, #09090b 74%, #19191d 92%, #09090b);
+  box-shadow: inset 0 0 0 1px #ffffff30, 0 12px 28px #0005;
+}
+.player-solid .glass-control { backdrop-filter: none; }
 .full-player {
+  isolation: isolate;
   transition: background-color .6s ease;
   padding-top: var(--safe-top);
   padding-bottom: var(--safe-bottom);
@@ -256,6 +369,30 @@ body {
 
 @keyframes eq { 0%,100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
 
+.app-scroll:has(.track-pull) { overscroll-behavior-y: contain; }
+.track-pull {
+  height: 0;
+  opacity: 0;
+  transition: height .22s ease-out, opacity .16s ease-out;
+}
+.track-pull[data-pull] { opacity: 1; }
+.track-pull:is([data-pull='drag'], [data-pull='ready']) { transition: none; }
+.track-pull:is([data-pull='ready'], [data-pull='busy']) > span:last-child {
+  background-color: var(--sel, var(--red));
+  color: var(--on-sel, var(--on-red));
+}
+.track-pull svg { transform: rotate(var(--turn, 0deg)); }
+.track-pull[data-pull='busy'] svg { animation: track-refresh .8s linear infinite; }
+@keyframes track-refresh { to { transform: rotate(calc(var(--turn) + 360deg)); } }
+:root:is([data-motion='off'], [data-saver='on']) :is(.track-eq span, .track-pull svg) {
+  animation: none !important;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .track-eq span, .track-pull svg { animation: none !important; transform: none; }
+  .track-pull { transition: none; }
+}
+
 /* экономия заряда: размытие под блоками и бесконечные анимации видеочип пересчитывает каждый кадр — выключаем.
    Блоки плотные: без размытия полупрозрачный блок плохо читается. Перелистывание и переходы остаются */
 /* обычные блоки остаются прозрачными (это ничего не стоит), плотнеют только плавающие — без размытия их не прочитать */
@@ -280,6 +417,74 @@ body {
 /* шторка снизу (таймер сна) */
 @keyframes sheet-up { from { transform: translateY(100%); } }
 .sheet-up { animation: sheet-up .28s cubic-bezier(.2,.9,.3,1); }
+@media (max-height: 38rem) {
+  .modal-header .font-preview { display: none; }
+  .modal-mobile-sheet .modal-header { max-height: 40dvh; overflow-y: auto; }
+}
+.modal-overlay {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding-top: max(1rem, var(--safe-top));
+  padding-bottom: max(1rem, var(--safe-bottom));
+}
+.modal-panel {
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.modal-header, .modal-content, .modal-footer { min-width: 0; max-width: 100%; }
+.modal-content {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.modal-content :is(input, textarea, select, img, canvas) { max-width: 100%; }
+.modal-footer button { min-width: 0; white-space: normal; }
+.modal-with-header .modal-content {
+  padding-block: 4px 12px;
+}
+.modal-content::-webkit-scrollbar { display: none; }
+.modal-overlay.modal-page { padding: 0; }
+.modal-page .modal-panel {
+  height: 100%; max-width: none; border: 0; border-radius: 0 !important;
+  padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+  background: var(--page) !important;
+}
+.modal-page :is(.modal-header,.modal-content) { width: min(100%, 48rem); margin-inline: auto; padding-inline: 1rem; }
+.modal-page .modal-header { padding-block: 1rem .5rem; }
+.modal-page .modal-content { flex: 1; }
+.modal-panel.project-info { height: min(92dvh, 52rem); }
+@media (width < 48rem) {
+  .modal-overlay { padding-inline: .5rem; }
+  .modal-mobile-sheet {
+    align-items: end;
+    overflow: hidden;
+    padding-inline: var(--safe-left) var(--safe-right);
+    padding-bottom: 0;
+  }
+  .modal-mobile-sheet :is(.modal-header, .modal-content, .modal-footer) { padding-inline: 1rem; }
+  .modal-mobile-sheet .modal-panel {
+    max-width: 100%;
+    max-height: min(88dvh, 100%);
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    animation: sheet-up .25s ease-out;
+  }
+  .modal-mobile-sheet .modal-panel.project-info {
+    height: min(96dvh, 100%);
+    max-height: 100%;
+  }
+  .modal-mobile-sheet .modal-content { overflow-y: auto; overscroll-behavior: contain; padding-top: 1rem; }
+  .modal-mobile-sheet .modal-header { padding-top: 1rem; }
+  .modal-mobile-sheet .modal-with-header .modal-content { padding-top: 4px; }
+  .modal-mobile-sheet .modal-footer,
+  .modal-mobile-sheet .modal-content:last-child { padding-bottom: calc(1.25rem + var(--safe-bottom)); }
+  @media (prefers-reduced-motion: reduce) {
+    .modal-mobile-sheet .modal-panel { animation: none; }
+  }
+  :root[data-motion='off'] .modal-mobile-sheet .modal-panel { animation: none; }
+}
 
 /* Длинные списки: строки за краем экрана браузер не раскладывает и не рисует, пока до них не долистаешь.
    auto 68px — примерная высота строки, чтобы полоса прокрутки не прыгала; дальше браузер запоминает настоящую */
@@ -287,3 +492,52 @@ body {
 /* карточки альбомов и артистов за экраном не раскладываются и не рисуются (как строки треков) */
 .card-lazy { content-visibility: auto; contain-intrinsic-size: auto 240px; }
 @keyframes load-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+
+/* При смене режима анимируется только прозрачность снимка новой темы. */
+.theme-fade body { transition: none; }
+.theme-fade::view-transition-group(root),
+.theme-fade::view-transition-old(root) { animation: none; }
+.theme-fade::view-transition-old(root),
+.theme-fade::view-transition-new(root) { mix-blend-mode: normal; }
+.theme-fade::view-transition-new(root) { animation: theme-fade-in .32s ease-in-out both; }
+@keyframes theme-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-snow { display: none; }
+}
+
+/* крупный ползунок (прозрачность, скругление): толстая полоса с заливкой до бегунка и большой бегунок под палец.
+   --p — сколько залито, в процентах */
+input.range-big {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 32px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+input.range-big::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--red) var(--p, 0%), var(--card-3) var(--p, 0%));
+}
+input.range-big::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -9px;
+  border-radius: 50%;
+  background: var(--red);
+  border: 3px solid var(--card);
+  box-shadow: 0 1px 4px rgb(0 0 0 / .35);
+}
+input.range-big::-moz-range-track { height: 10px; border-radius: 999px; background: var(--card-3); }
+input.range-big::-moz-range-progress { height: 10px; border-radius: 999px; background: var(--red); }
+input.range-big::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--red); border: 3px solid var(--card); }
+
+:root[data-liquid-glass='off'] [class*='backdrop-blur'], :root[data-liquid-glass='off'] .widget { backdrop-filter: none !important; }
+
+@media (width < 48rem) { .modal-mobile-sheet [data-sheet-close] { display: none; } }

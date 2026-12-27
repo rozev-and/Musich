@@ -58,7 +58,12 @@ export function normalizeServer(raw: string): string {
 export const savedDeviceId = () => localStorage.getItem(DEVICE_KEY)
 export const saveDeviceId = (id: string | null) => (id ? localStorage.setItem(DEVICE_KEY, id) : localStorage.removeItem(DEVICE_KEY))
 
-/** Как назвать телефон на сервере: производитель и модель, например «Xiaomi 2201117TY» */
+// Приложения с общей подписью могут получать одинаковый Android ID. Библиотеки у них разные.
+let packageInfo: Promise<boolean> | undefined
+const testApp = () => packageInfo ??= import.meta.env.VITE_PLATFORM === 'desktop'
+  ? Promise.resolve(false)
+  : App.getInfo().then(({ id }) => id === 'app.musich.test').catch(() => false)
+
 /**
  * Постоянный номер устройства: у Android он свой у приложения и переживает переустановку (пока приложение
  * подписано тем же ключом). По нему сервер узнаёт телефон, а не заводит новый после каждой установки
@@ -66,7 +71,8 @@ export const saveDeviceId = (id: string | null) => (id ? localStorage.setItem(DE
 export async function hardwareId(): Promise<string | undefined> {
   try {
     const { identifier } = await Device.getId()
-    return identifier && identifier.length >= 4 ? identifier : undefined
+    if (!identifier || identifier.length < 4) return undefined
+    return (await testApp() ? 'test:' : '') + identifier
   } catch {
     return undefined
   }
@@ -76,7 +82,7 @@ export async function deviceName(): Promise<string> {
   try {
     const info = await Device.getInfo()
     const name = [info.manufacturer, info.model].filter(Boolean).join(' ').trim()
-    return name || tx('eco.phone')
+    return (name || tx('eco.phone')) + (await testApp() ? ' · MUSICH TEST' : '')
   } catch {
     return tx('eco.phone')
   }
@@ -88,7 +94,7 @@ export interface LocalFile {
   file: string // путь трека внутри папки приложения (у перенесённого — откуда имя файла)
   uri?: string // перенесён из папки приложения: file:// в «Музыка/MUSICH» или content:// в своей папке
   at?: StoreAt // где лежит сейчас; нет — в папке приложения
-  hash?: string // отпечаток скачанного файла; нет — скачан до постоянных id, тогда он равен id
+  hash?: string // версия скачанного (звук и обложка, ServerTrack.mediaHash); у старых записей — отпечаток файла; нет — id
   cover?: string // путь обложки
   size: number
 }
@@ -111,6 +117,19 @@ let local: Record<string, LocalFile> = readJson(LOCAL_KEY, {})
 const uriCache = new Map<string, string>() // путь → адрес для <audio>/<img>
 
 export const localFiles = () => local
+export async function hasPhysicalCopy(id: string) {
+  const file = local[id]
+  if (!file) return false
+  if (!file.uri) return Filesystem.stat({ path: file.file, directory: DIR })
+    .then((s) => s.size > 0 && s.size === file.size, () => false)
+  const src = localSrc(id)
+  if (!src) return false
+  return fetch(src, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' }).then(async (r) => {
+    const size = r.status === 206 ? r.headers.get('content-range')?.split('/')[1] : r.headers.get('content-length')
+    await r.body?.cancel()
+    return r.ok && Number(size) === file.size && file.size > 0
+  }, () => false)
+}
 export const isLocal = (id: string) => !!local[id]
 export const localHash = (id: string) => local[id]?.hash ?? id
 export const excluded = () => new Set(readJson<string[]>(EXCLUDED_KEY, []))
@@ -206,7 +225,7 @@ async function downloadTrackNow(t: ServerTrack, url: string, coverUrl: string | 
   // в общей или своей папке уже лежит такой файл (музыку оставили при удалении приложения) — берём его, не качаем
   const kept = !old ? await keptFile(`${t.id}.${extOf(t)}`, t.size) : undefined
   if (kept) {
-    local = { ...local, [t.id]: { file, uri: kept.uri, at: kept.at, size: t.size, hash: t.hash ?? t.id } }
+    local = { ...local, [t.id]: { file, uri: kept.uri, at: kept.at, size: t.size, hash: t.mediaHash ?? t.hash ?? t.id } }
     writeJson(LOCAL_KEY, local)
     onProgress(100)
     return
@@ -240,7 +259,7 @@ async function downloadTrackNow(t: ServerTrack, url: string, coverUrl: string | 
     if (cover) await Filesystem.deleteFile({ path: cover, directory: DIR }).catch(() => {})
     return
   }
-  local = { ...local, [t.id]: { file, cover, size: t.size, hash: t.hash ?? t.id } }
+  local = { ...local, [t.id]: { file, cover, size: t.size, hash: t.mediaHash ?? t.hash ?? t.id } }
   writeJson(LOCAL_KEY, local)
   uriCache.delete(file)
   if (cover) uriCache.delete(cover)
@@ -321,6 +340,46 @@ export async function cacheImage(key: string, url: string) {
   await fileSrc(path).catch(() => '')
 }
 
+export async function saveMeshCover(hash: string, data: Blob) {
+  if (!/^[0-9a-f]{16}$/.test(hash)) throw new Error('Bad hash')
+  const path = `${ROOT}/Covers/mesh-${hash}`
+  await writeBlob(path, data)
+  images = { ...images, ['mesh:' + hash]: path }
+  writeJson(IMG_KEY, images)
+  return fileSrc(path)
+}
+
+// Временная часть живёт отдельно от Music. При обрыве следующий запрос начинается с размера на диске.
+const meshPath = (hash: string) => {
+  if (!/^[0-9a-f]{16}$/.test(hash)) throw new Error('Bad hash')
+  return `${ROOT}/Mesh/${hash}.part`
+}
+export async function meshOffset(hash: string) {
+  return Filesystem.stat({ path: meshPath(hash), directory: DIR }).then((s) => s.size, () => 0)
+}
+export async function appendMesh(hash: string, bytes: string, offset: number) {
+  const path = meshPath(hash)
+  if (!offset) await Filesystem.writeFile({ path, data: bytes, directory: DIR, recursive: true })
+  else await Filesystem.appendFile({ path, data: bytes, directory: DIR })
+}
+export async function meshPart(hash: string) {
+  return fetch(await fileSrc(meshPath(hash)), { cache: 'no-store' }).then((r) => r.blob())
+}
+export async function discardMesh(hash: string) {
+  await Filesystem.deleteFile({ path: meshPath(hash), directory: DIR }).catch(() => {})
+}
+export async function finishMesh(hash: string, t: ServerTrack) {
+  if (!/^[0-9a-f]{16}$/.test(t.id) || !/^[a-z0-9]{2,6}$/i.test(t.format) || local[t.id]) return
+  await ensureDir(`${ROOT}/Music`)
+  let file = `${ROOT}/Music/${t.id}.${t.format}`
+  if (await Filesystem.stat({ path: file, directory: DIR }).then(() => true, () => false))
+    file = `${ROOT}/Music/${t.id}-${crypto.randomUUID()}.${t.format}`
+  await Filesystem.rename({ from: meshPath(hash), to: file, directory: DIR, toDirectory: DIR })
+  local = { ...local, [t.id]: { file, size: t.size, hash: t.mediaHash ?? hash } }
+  writeJson(LOCAL_KEY, local)
+  await fileSrc(file)
+}
+
 /** Скачанный трек без своей обложки (скачан до того или подхвачен после переустановки) — докачать её */
 export async function fetchTrackCover(id: string, url: string): Promise<boolean> {
   const f = local[id]
@@ -332,35 +391,73 @@ export async function fetchTrackCover(id: string, url: string): Promise<boolean>
   } catch {
     return false
   }
-  local = { ...local, [id]: { ...local[id], cover } }
+  if (local[id] !== f) return false
+  local = { ...local, [id]: { ...f, cover } }
   writeJson(LOCAL_KEY, local)
   await fileSrc(cover).catch(() => '')
   return true
 }
 
-/**
- * Проверить скачанное: файл на месте и по размеру совпадает с тем, что прислал сервер. Пропавшее и битое
- * убираем из списка скачанного (не «удалено здесь») — синхронизация скачает его заново
- */
-export async function verifyLocal(): Promise<{ checked: number; broken: number }> {
-  if (moving) await moving.catch(() => 0)
-  let broken = 0
-  const entries = Object.entries(local)
-  for (const [id, f] of entries) {
-    const ok = f.uri
-      ? await MusicStore.stat({ uri: f.uri }).then(
-          (st) => st.exists && (!f.size || st.size === f.size),
-          () => false,
-        )
-      : await Filesystem.stat({ path: f.file, directory: DIR }).then(
-          (st) => !f.size || st.size === f.size,
-          () => false,
-        )
-    if (ok) continue
-    broken++
-    await removeLocal(id, false)
+// Диагностика не меняет кэш, закрепления или очередь загрузки.
+export async function inspectLocal(id: string): Promise<'missing' | 'size' | 'ok' | 'unknown'> {
+  const f = local[id] ?? (isPending(id) ? outboxItem(id) : undefined)
+  if (!f || downloadingNow.has(id)) return 'unknown'
+  try {
+    const st = f.uri ? await MusicStore.stat({ uri: f.uri }) : await Filesystem.stat({ path: f.file, directory: DIR })
+    if ('exists' in st && !st.exists) return 'missing'
+    if (st.size === 0 || (f.size && st.size !== f.size)) return 'size'
+    return 'ok'
+  } catch (e) {
+    return (e as { code?: string })?.code === 'OS-PLUG-FILE-0008' || /os error [23]\)/i.test(String(e)) ? 'missing' : 'unknown'
   }
-  return { checked: entries.length, broken }
+}
+
+async function missingFile(f: LocalFile, checkSize: boolean) {
+  try {
+    const st = f.uri ? await MusicStore.stat({ uri: f.uri }) : await Filesystem.stat({ path: f.file, directory: DIR })
+    return ('exists' in st && !st.exists) || st.size === 0 || (checkSize && !!f.size && st.size !== f.size)
+  } catch (e) {
+    // Отказ в доступе или временный сбой не означают, что файл удалён.
+    return (e as { code?: string })?.code === 'OS-PLUG-FILE-0008' || /os error [23]\)/i.test(String(e))
+  }
+}
+
+/** Перед воспроизведением проверяем один трек, при возврате из проводника — общую папку. */
+export async function verifyLocal(scope?: 'shared' | { track: string }): Promise<{ checked: number; broken: number }> {
+  if (!scope && moving) await moving.catch(() => 0)
+  const entries: [string, LocalFile][] = scope && scope !== 'shared'
+    ? (local[scope.track] ? [[scope.track, local[scope.track]]] : [])
+    : Object.entries(local).filter(([, f]) => !scope || f.at === 'shared')
+  // Один запрос на всю папку вместо тысяч вызовов Android. Перепроверяем только отсутствующие.
+  let present: Set<string> | undefined
+  if (scope === 'shared' && entries.length) {
+    const list = await MusicStore.list({ target: 'shared' }).catch(() => null)
+    if (!list) return { checked: 0, broken: 0 }
+    present = new Set(list.files.map((f) => f.uri))
+  }
+  const missing: [string, LocalFile][] = []
+  for (const [id, f] of entries) {
+    if (f.uri && present?.has(f.uri)) continue
+    if (!downloadingNow.has(id) && await missingFile(f, !scope)) missing.push([id, f])
+  }
+  // Пока Android отвечал, копию могли заменить, перенести или уже убрать.
+  const gone = missing.filter(([id, f]) => local[id] === f && !downloadingNow.has(id))
+  if (gone.length) {
+    const next = { ...local }
+    const pins = pinned()
+    for (const [id, f] of gone) {
+      delete next[id]
+      pins.delete(id) // прежнее разовое скачивание не должно обходить текущий режим хранения
+      uriCache.delete(f.file)
+    }
+    // Убираем только устаревшие записи. Файлы, исключения «только здесь» и библиотеку не трогаем.
+    keptList = null
+    madeDirs.delete(`${ROOT}/Music`)
+    setList(PINNED_KEY, pins)
+    writeJson(LOCAL_KEY, next)
+    local = next
+  }
+  return { checked: entries.length, broken: gone.length }
 }
 
 /** Убрать трек с телефона. onlyHere — человек сам удалил «только на устройстве»: само больше не качаем */
@@ -368,8 +465,8 @@ export async function removeLocal(id: string, onlyHere: boolean) {
   if (downloadingNow.has(id)) droppedWhileDownloading.add(id)
   const f = local[id]
   if (f) {
-    if (f.uri) await MusicStore.remove({ uri: f.uri }).catch(() => {})
-    else await Filesystem.deleteFile({ path: f.file, directory: DIR }).catch(() => {})
+    if (f.uri) await MusicStore.remove({ uri: f.uri }).catch((e) => { if (onlyHere) throw e })
+    else await Filesystem.deleteFile({ path: f.file, directory: DIR }).catch((e) => { if (onlyHere) throw e })
     if (f.cover) await Filesystem.deleteFile({ path: f.cover, directory: DIR }).catch(() => {})
     uriCache.delete(f.file)
     if (f.cover) uriCache.delete(f.cover)
@@ -530,7 +627,7 @@ export async function settleOutbox(item: OutboxItem, t: ServerTrack) {
       cover = `${ROOT}/Covers/${t.id}`
       await Filesystem.rename({ from: item.cover, to: cover, directory: DIR, toDirectory: DIR }).catch(() => (cover = undefined))
     }
-    local = { ...local, [t.id]: { file: `${ROOT}/Music/${name}`, uri, at: item.at, cover, size: item.size, hash: t.hash ?? t.id } }
+    local = { ...local, [t.id]: { file: `${ROOT}/Music/${name}`, uri, at: item.at, cover, size: item.size, hash: t.mediaHash ?? t.hash ?? t.id } }
     writeJson(LOCAL_KEY, local)
     if (cover) await fileSrc(cover).catch(() => {})
   } else {
@@ -541,7 +638,7 @@ export async function settleOutbox(item: OutboxItem, t: ServerTrack) {
       cover = `${ROOT}/Covers/${t.id}`
       await Filesystem.rename({ from: item.cover, to: cover, directory: DIR, toDirectory: DIR }).catch(() => (cover = undefined))
     }
-    local = { ...local, [t.id]: { file, cover, size: item.size, hash: t.hash ?? t.id } }
+    local = { ...local, [t.id]: { file, cover, size: item.size, hash: t.mediaHash ?? t.hash ?? t.id } }
     writeJson(LOCAL_KEY, local)
     await fileSrc(file)
     if (cover) await fileSrc(cover).catch(() => {})
@@ -762,7 +859,7 @@ type MusicStoreNative = {
   shared(): Promise<{ path: string; app: string; canRead: boolean; free?: number; total?: number }>
   requestRead(): Promise<{ granted: boolean }>
   pickFolder(): Promise<{ uri?: string; name?: string }>
-  move(o: { from: string; target: StoreAt; tree?: string; name: string }): Promise<{ uri: string; size: number }>
+  move(o: { from: string; target: StoreAt; tree?: string; name: string }): Promise<{ uri: string; size: number; retained?: boolean }>
   rename(o: { uri: string; name: string }): Promise<{ uri: string }>
   remove(o: { uri: string }): Promise<void>
   stat(o: { uri: string }): Promise<{ exists: boolean; size: number }>
@@ -774,6 +871,7 @@ const STORAGE_KEY = 'musich-storage'
 export const storagePrefs = (): StoragePrefs => ({ folder: 'default', keep: true, ...readJson<Partial<StoragePrefs>>(STORAGE_KEY, {}) })
 export const saveStoragePrefs = (p: StoragePrefs) => {
   writeJson(STORAGE_KEY, p)
+  localStorage.removeItem(MOVE_PAUSED)
   keptList = null
 }
 export const storageTarget = (p = storagePrefs()): StoreAt => (p.folder === 'custom' && p.tree ? 'tree' : p.keep ? 'shared' : 'app')
@@ -795,7 +893,10 @@ async function keptFile(name: string, size: number): Promise<{ uri: string; at: 
     .then((r) => new Map(r.files.map((f) => [f.name, f])))
     .catch(() => new Map())
   const f = (await keptList).get(name)
-  return f && (!size || f.size === size) ? { uri: f.uri, at } : undefined
+  if (!f || (size && f.size !== size)) return
+  // Список мог сохраниться с прошлого прохода, а сам файл уже удалён через проводник.
+  const st = await MusicStore.stat({ uri: f.uri }).catch(() => null)
+  return st?.exists && st.size === f.size ? { uri: f.uri, at } : undefined
 }
 
 /**
@@ -842,12 +943,22 @@ export async function importKept(withServer: boolean): Promise<number> {
   return added
 }
 
+const MOVE_PAUSED = 'musich-move-paused'
+export const transferPaused = () => localStorage.getItem(MOVE_PAUSED) === '1'
+function stalled(e: unknown) {
+  const code = (e as { code?: string })?.code
+  if (code !== 'STORAGE_TIMEOUT' && code !== 'STORAGE_BUSY') return false
+  localStorage.setItem(MOVE_PAUSED, '1')
+  return true
+}
 let moving: Promise<number> | null = null
 /**
  * Перенести скачанное туда, где оно должно лежать по настройкам. По одному файлу, каждый — сразу в список;
  * busy(id) — этот сейчас играет: его не трогаем (перенесётся в следующий раз). Возвращает, сколько перенесено
  */
-export function relocate(busy: (id: string) => boolean, onProgress?: (done: number, total: number) => void): Promise<number> {
+export function relocate(busy: (id: string) => boolean, onProgress?: (done: number, total: number) => void,
+  cancelled: () => boolean = () => false): Promise<number> {
+  if (cancelled() || transferPaused()) return Promise.resolve(0)
   moving ??= (async () => {
     const p = storagePrefs()
     const target = storageTarget(p)
@@ -856,41 +967,48 @@ export function relocate(busy: (id: string) => boolean, onProgress?: (done: numb
     let done = 0
     let moved = 0
     for (const [id, f] of todo) {
-      if (storageTarget() !== target) break // передумали посреди переноса — следующий заход доделает
+      if (cancelled() || storageTarget() !== target) break // передумали посреди переноса — следующий заход доделает
       const name = f.file.split('/').pop() ?? `${id}`
       try {
         const from = f.uri ?? (await Filesystem.getUri({ path: f.file, directory: DIR })).uri
         const r = await MusicStore.move({ from, target, tree: p.tree?.uri, name })
         const cur = local[id]
+        if (r.retained && (cancelled() || cur !== f || busy(id) || storageTarget() !== target)) continue
         if (cur) {
-          local = { ...local, [id]: target === 'app' ? { ...cur, file: `${ROOT}/Music/${name}`, uri: undefined, at: 'app' } : { ...cur, uri: r.uri, at: target } }
-          writeJson(LOCAL_KEY, local)
+          const next: Record<string, LocalFile> = { ...local, [id]: target === 'app' ? { ...cur, file: `${ROOT}/Music/${name}`, uri: undefined, at: 'app' } : { ...cur, uri: r.uri, at: target } }
+          writeJson(LOCAL_KEY, next)
+          local = next
+          if (r.retained) await MusicStore.remove({ uri: from }).catch(() => {})
           uriCache.delete(cur.file)
           if (target === 'app') await fileSrc(local[id].file).catch(() => '')
           moved++
         }
-      } catch {
+      } catch (e) {
+        if (stalled(e)) return moved
         /* этот не перенёсся (нет места, пропал доступ к папке) — попробуем в следующий раз */
       }
       onProgress?.(++done, todo.length + todoOut.length)
     }
     // своё, ещё не отправленное
     for (const o of todoOut) {
-      if (storageTarget() !== target) break
+      if (cancelled() || storageTarget() !== target) break
       const name = target === 'app' ? (o.file.split('/').pop() ?? outboxName(o)) : outboxName(o)
       try {
         const from = o.uri ?? (await Filesystem.getUri({ path: o.file, directory: DIR })).uri
         const r = await MusicStore.move({ from, target, tree: p.tree?.uri, name })
         const list = outbox()
         const cur = list.find((x) => x.id === o.id)
+        if (r.retained && (cancelled() || !cur || cur.file !== o.file || cur.uri !== o.uri || busy(o.id) || storageTarget() !== target)) continue
         if (cur) {
           const next: OutboxItem = target === 'app' ? { ...cur, file: `${ROOT}/Music/${name}`, uri: undefined, at: 'app' } : { ...cur, uri: r.uri, at: target }
           saveOutbox(list.map((x) => (x.id === o.id ? next : x)))
+          if (r.retained) await MusicStore.remove({ uri: from }).catch(() => {})
           uriCache.delete(cur.file)
           if (target === 'app') await fileSrc(next.file).catch(() => '')
           moved++
         } else await MusicStore.remove({ uri: r.uri }).catch(() => {}) // пока переносили, трек ушёл на сервер или его убрали
-      } catch {
+      } catch (e) {
+        if (stalled(e)) return moved
         /* попробуем в следующий раз */
       }
       onProgress?.(++done, todo.length + todoOut.length)

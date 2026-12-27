@@ -10,7 +10,7 @@ import { Avatar } from '../components/Avatar'
 import { enterAccount, loginHint, parkStray, savedAccounts } from '../lib/accounts'
 import { LOGIN_RE, MIN_PASSWORD, usePick, useStore, type AuthForm, type AuthMode, type ServerCheck } from '../store'
 
-const input = 'w-full rounded-2xl bg-card-3 px-4 py-3 text-[15px] outline-none placeholder:text-muted focus:ring-1 focus:ring-fg'
+const input = 'w-full rounded-2xl bg-card-3 px-4 py-3 text-[15px] outline-none max-sm:px-5 max-sm:py-4 max-sm:text-[17px] placeholder:text-muted focus:ring-1 focus:ring-fg'
 
 /** Как входим: логином и паролем или кодом с уже подключённого устройства — переключатель сверху окна */
 type How = 'password' | 'code'
@@ -22,7 +22,7 @@ function HowSwitch({ how, onChange }: { how: How; onChange: (h: How) => void }) 
           key={h}
           type="button"
           onClick={() => onChange(h)}
-          className={cx('flex-1 rounded-full px-3 py-1.5 text-sm transition-colors', how === h ? 'bg-sel text-on-sel' : 'text-muted hover:text-fg')}
+          className={cx('flex-1 rounded-full px-3 py-1.5 text-sm transition-colors max-sm:py-2.5 max-sm:text-base', how === h ? 'bg-sel text-on-sel' : 'text-muted hover:text-fg')}
         >
           {h === 'password' ? t('auth.howPassword') : t('auth.howCode')}
         </button>
@@ -138,7 +138,7 @@ function ModeSwitch({ mode, onChange }: { mode: AuthMode; onChange: (register: b
           key={String(reg)}
           type="button"
           onClick={() => onChange(reg)}
-          className={cx('flex-1 rounded-full px-3 py-1.5 text-sm transition-colors', (mode === 'register') === reg ? 'bg-sel text-on-sel' : 'text-muted hover:text-fg')}
+          className={cx('flex-1 rounded-full px-3 py-1.5 text-sm transition-colors max-sm:py-2.5 max-sm:text-base', (mode === 'register') === reg ? 'bg-sel text-on-sel' : 'text-muted hover:text-fg')}
         >
           {reg ? t('auth.regTitle') : t('auth.login')}
         </button>
@@ -156,18 +156,18 @@ export function OfflineScreen() {
     return () => clearInterval(id)
   }, [initConn])
   return (
-    <div className="grid h-full place-items-center overflow-y-auto p-4">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <Logo className="self-center" />
+    <div className="grid h-full place-items-center overflow-y-auto p-4 max-md:px-2">
+      <div className="flex w-full max-w-sm flex-col gap-6 max-sm:max-w-none">
+        <Logo className="self-center max-sm:my-3 max-sm:scale-125" />
         <SoloStart />
-        <div className="widget flex flex-col gap-4 p-6">
+        <div className="widget flex flex-col gap-4 p-6 max-sm:gap-5 max-sm:p-7">
           <div className="flex items-center gap-2">
             <span className="blink h-2 w-2 rounded-full bg-red" />
             <span className="label text-muted">{t('auth.server')}</span>
           </div>
           <div>
-            <h1 className="text-2xl font-medium">{t('off.title')}</h1>
-            <p className="mt-1 text-sm text-muted">{t('off.hint')}</p>
+            <h1 className="text-2xl font-medium max-sm:text-3xl">{t('off.title')}</h1>
+            <p className="mt-1 text-sm text-muted max-sm:text-base">{t('off.hint')}</p>
           </div>
           <div className="flex items-center justify-between gap-3">
             {/* в приложении адрес мог смениться (другая сеть, другой сервер) */}
@@ -180,11 +180,13 @@ export function OfflineScreen() {
             )}
             <button
               onClick={initConn}
-              className="flex items-center gap-2 rounded-full bg-sel px-6 py-2.5 text-sm text-on-sel transition-transform active:scale-95"
+              className="flex items-center gap-2 whitespace-nowrap rounded-full bg-sel px-6 py-2.5 text-sm max-sm:px-6 max-sm:py-3.5 max-sm:text-base text-on-sel transition-transform active:scale-95"
             >
               <RefreshCw size={15} /> {t('off.retry')}
             </button>
           </div>
+          {/* сервер не отвечает — можно начать и без него */}
+          <SoloButton />
         </div>
       </div>
     </div>
@@ -198,8 +200,9 @@ export function OfflineScreen() {
  * нажал — адрес подставился. Вход кодом с другого устройства — ссылкой под формой
  */
 export function ConnectScreen() {
-  const { checkServer, signInServer, pairServer } = usePick('checkServer', 'signInServer', 'pairServer')
-  const [address, setAddress] = useState('')
+  const { checkServer, signInServer, pairServer, initConn } = usePick('checkServer', 'signInServer', 'pairServer', 'initConn')
+  const [canReturn] = useState(() => !!getApiBase())
+  const [address, setAddress] = useState('http://127.0.0.1:2293')
   const [totp, setTotp] = useState('')
   const [needTotp, setNeedTotp] = useState(false)
   const [error, setError] = useState('')
@@ -257,12 +260,13 @@ export function ConnectScreen() {
   }
 
   return (
-    <div className="grid h-full place-items-center overflow-y-auto p-4">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <Logo className="self-center" />
+    <div className="grid h-full place-items-center overflow-y-auto p-4 max-md:px-2">
+      <div className="flex w-full max-w-sm flex-col gap-6 max-sm:max-w-none">
+        {canReturn && <button onClick={() => void initConn()} className="self-start rounded-full bg-card-3 px-4 py-2 text-sm">← {t('common.back')}</button>}
+        <Logo className="self-center max-sm:my-3 max-sm:scale-125" />
         <SoloStart />
         <form
-          className="widget flex flex-col gap-4 p-6"
+          className="widget flex flex-col gap-4 p-6 max-sm:gap-5 max-sm:p-7"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()
@@ -271,18 +275,24 @@ export function ConnectScreen() {
           <div className="flex items-center gap-2">
             <span className={cx('h-2 w-2 rounded-full', server ? 'bg-fg' : 'blink bg-red')} />
             <span className="label text-muted">{t('auth.server')}</span>
+            {/* поиск серверов в домашней сети: круглая кнопка справа, пока ищет — крутится */}
+            <button
+              type="button"
+              onClick={() => void search()}
+              disabled={found === null}
+              title={t('dev.searchAgain')}
+              aria-label={t('dev.searchAgain')}
+              className="ms-auto grid h-10 w-10 shrink-0 place-items-center rounded-full bg-card-3 text-muted transition-transform hover:text-fg active:scale-95 max-sm:h-11 max-sm:w-11"
+            >
+              <RefreshCw size={17} className={cx(found === null && 'animate-spin')} />
+            </button>
           </div>
           <div>
-            <h1 className="text-2xl font-medium">{t('dev.ownServer')}</h1>
-            <p className="mt-1 text-sm text-muted">{t('dev.ownServerHintUser')}</p>
+            <h1 className="text-2xl font-medium max-sm:text-3xl">{t('dev.ownServer')}</h1>
+            <p className="mt-1 text-sm text-muted max-sm:text-base">{t('dev.ownServerHintUser')}</p>
           </div>
 
           {/* найденные в домашней сети: нажал — адрес подставился */}
-          {found === null && (
-            <div className="flex items-center gap-2 text-sm text-muted">
-              <RefreshCw size={14} className="animate-spin" /> {t('dev.lookingLan')}
-            </div>
-          )}
           {found?.map((s) => (
             <button
               key={s.node}
@@ -302,11 +312,6 @@ export function ConnectScreen() {
               </span>
             </button>
           ))}
-          {found?.length === 0 && (
-            <button type="button" onClick={() => void search()} className="flex items-center gap-1.5 self-start text-xs text-muted hover:text-fg">
-              <RefreshCw size={13} /> {t('dev.searchAgain')}
-            </button>
-          )}
 
           <input
             inputMode="url"
@@ -360,10 +365,11 @@ export function ConnectScreen() {
           {(error || (!byCode && hint)) && <div className="text-xs text-red">{error || hint}</div>}
 
           <div className="flex items-center justify-end gap-3">
+            <SoloButton />
             <button
               type="submit"
               disabled={!ready || busy}
-              className="flex items-center gap-2 rounded-full bg-sel px-6 py-2.5 text-sm text-on-sel transition-transform active:scale-95 disabled:opacity-40"
+              className="flex items-center gap-2 whitespace-nowrap rounded-full bg-sel px-6 py-2.5 text-sm max-sm:px-6 max-sm:py-3.5 max-sm:text-base text-on-sel transition-transform active:scale-95 disabled:opacity-40"
             >
               {busy ? t('dev.searching') : byCode ? t('auth.login') : t(AUTH_TEXT[mode].go)} <ArrowRight size={15} className="rtl:rotate-180" />
             </button>
@@ -420,27 +426,29 @@ function SavedAccounts() {
   )
 }
 
+/** Над формой — только сохранённые аккаунты; «Начать без сервера» — кнопкой рядом с «Войти» (SoloButton) */
 export function SoloStart() {
+  const { binding } = usePick('binding')
+  if (isHost || binding) return null
+  return <SavedAccounts />
+}
+
+/** «Без сервера» — вторая кнопка в строке с «Войти»: всё хранится на телефоне, сервер можно подключить потом */
+function SoloButton() {
   const { binding, openProfileSetup } = usePick('binding', 'openProfileSetup')
   if (isHost || binding) return null
   // профиль без сервера уже был и запомнен — возвращаются в него аватаркой: второй «Начать без сервера» затёр бы его
-  const hasLocal = savedAccounts().some((a) => a.kind === 'local')
+  if (savedAccounts().some((a) => a.kind === 'local')) return null
   return (
-    <>
-    <SavedAccounts />
-    {!hasLocal && (
-    <button onClick={openProfileSetup} className="widget flex items-center gap-4 p-5 text-start transition-transform active:scale-[.98]">
-      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-sel text-on-sel">
-        <Smartphone size={20} />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium">{t('solo.start')}</span>
-        <span className="block text-xs text-muted">{t('solo.startHint')}</span>
-      </span>
-      <ArrowRight size={16} className="shrink-0 rtl:rotate-180" />
+    <button
+      type="button"
+      onClick={openProfileSetup}
+      title={t('solo.startHint')}
+      aria-label={t('solo.start')}
+      className="me-auto flex items-center gap-2 whitespace-nowrap rounded-full bg-card-3 px-5 py-2.5 text-sm transition-transform active:scale-95 max-sm:gap-1.5 max-sm:px-5 max-sm:py-3.5 max-sm:text-base"
+    >
+      <Smartphone size={16} /> {t('solo.short')}
     </button>
-    )}
-    </>
   )
 }
 
@@ -451,11 +459,11 @@ export function ProfileScreen() {
   const [busy, setBusy] = useState(false)
   const ready = !!name.trim()
   return (
-    <div className="grid h-full place-items-center overflow-y-auto p-4">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <Logo className="self-center" />
+    <div className="grid h-full place-items-center overflow-y-auto p-4 max-md:px-2">
+      <div className="flex w-full max-w-sm flex-col gap-6 max-sm:max-w-none">
+        <Logo className="self-center max-sm:my-3 max-sm:scale-125" />
         <form
-          className="widget flex flex-col gap-4 p-6"
+          className="widget flex flex-col gap-4 p-6 max-sm:gap-5 max-sm:p-7"
           onSubmit={(e) => {
             e.preventDefault()
             if (!ready || busy) return
@@ -468,8 +476,7 @@ export function ProfileScreen() {
             <span className="label text-muted">{t('solo.label')}</span>
           </div>
           <div>
-            <h1 className="text-2xl font-medium">{t('solo.nameTitle')}</h1>
-            <p className="mt-1 text-sm text-muted">{t('solo.nameHint')}</p>
+            <h1 className="text-2xl font-medium max-sm:text-3xl">{t('solo.nameTitle')}</h1>
           </div>
           <input autoFocus maxLength={32} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('acc.namePh')} className={input} />
           <div className="flex items-center justify-between gap-3">
@@ -479,7 +486,7 @@ export function ProfileScreen() {
             <button
               type="submit"
               disabled={!ready || busy}
-              className="flex items-center gap-2 rounded-full bg-sel px-6 py-2.5 text-sm text-on-sel transition-transform active:scale-95 disabled:opacity-40"
+              className="flex items-center gap-2 whitespace-nowrap rounded-full bg-sel px-6 py-2.5 text-sm max-sm:px-6 max-sm:py-3.5 max-sm:text-base text-on-sel transition-transform active:scale-95 disabled:opacity-40"
             >
               {t('solo.go')} <ArrowRight size={15} className="rtl:rotate-180" />
             </button>
@@ -560,12 +567,12 @@ function CodeLogin({ initial, onPassword }: { initial: string; onPassword: () =>
   }, [])
 
   return (
-    <div className="grid h-full place-items-center overflow-y-auto p-4">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <Logo className="self-center" />
+    <div className="grid h-full place-items-center overflow-y-auto p-4 max-md:px-2">
+      <div className="flex w-full max-w-sm flex-col gap-6 max-sm:max-w-none">
+        <Logo className="self-center max-sm:my-3 max-sm:scale-125" />
         <SoloStart />
         <form
-          className="widget flex flex-col gap-4 p-6"
+          className="widget flex flex-col gap-4 p-6 max-sm:gap-5 max-sm:p-7"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()
@@ -575,15 +582,16 @@ function CodeLogin({ initial, onPassword }: { initial: string; onPassword: () =>
             <span className="h-2 w-2 rounded-full bg-fg" />
             <span className="label text-muted">{t('auth.server')}</span>
           </div>
-          <h1 className="text-2xl font-medium">{t('auth.login')}</h1>
+          <h1 className="text-2xl font-medium max-sm:text-3xl">{t('auth.login')}</h1>
           <HowSwitch how="code" onChange={(h) => h === 'password' && onPassword()} />
           <CodeField value={code} onChange={setCode} />
           {error && <div className="text-xs text-red">{error}</div>}
           <div className="flex items-center justify-end gap-3">
+            <SoloButton />
             <button
               type="submit"
               disabled={!ready || busy}
-              className="flex items-center gap-2 rounded-full bg-sel px-6 py-2.5 text-sm text-on-sel transition-transform active:scale-95 disabled:opacity-40"
+              className="flex items-center gap-2 whitespace-nowrap rounded-full bg-sel px-6 py-2.5 text-sm max-sm:px-6 max-sm:py-3.5 max-sm:text-base text-on-sel transition-transform active:scale-95 disabled:opacity-40"
             >
               {t('auth.login')} <ArrowRight size={15} className="rtl:rotate-180" />
             </button>
@@ -643,12 +651,12 @@ function PasswordLogin({ onCode }: { onCode: () => void }) {
   }
 
   return (
-    <div className="grid h-full place-items-center overflow-y-auto p-4">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <Logo className="self-center" />
+    <div className="grid h-full place-items-center overflow-y-auto p-4 max-md:px-2">
+      <div className="flex w-full max-w-sm flex-col gap-6 max-sm:max-w-none">
+        <Logo className="self-center max-sm:my-3 max-sm:scale-125" />
         <SoloStart />
         <form
-          className="widget flex flex-col gap-4 p-6"
+          className="widget flex flex-col gap-4 p-6 max-sm:gap-5 max-sm:p-7"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()
@@ -659,8 +667,8 @@ function PasswordLogin({ onCode }: { onCode: () => void }) {
             <span className="label text-muted">{mode === 'setup' ? t('auth.firstRun') : t('auth.server')}</span>
           </div>
           <div>
-            <h1 className="text-2xl font-medium">{t(text.title)}</h1>
-            <p className="mt-1 text-sm text-muted">{t(text.hint)}</p>
+            <h1 className="text-2xl font-medium max-sm:text-3xl">{t(text.title)}</h1>
+            <p className="mt-1 text-sm text-muted max-sm:text-base">{t(text.hint)}</p>
           </div>
           {conn === 'login' && !alt && <HowSwitch how="password" onChange={(h) => h === 'code' && onCode()} />}
 
@@ -670,10 +678,11 @@ function PasswordLogin({ onCode }: { onCode: () => void }) {
           {(error || hint) && <div className={cx('text-xs', error ? 'text-red' : 'text-muted')}>{error || hint}</div>}
 
           <div className="flex items-center justify-end gap-3">
+            <SoloButton />
             <button
               type="submit"
               disabled={!ready || busy}
-              className="flex items-center gap-2 rounded-full bg-sel px-6 py-2.5 text-sm text-on-sel transition-transform active:scale-95 disabled:opacity-40"
+              className="flex items-center gap-2 whitespace-nowrap rounded-full bg-sel px-6 py-2.5 text-sm max-sm:px-6 max-sm:py-3.5 max-sm:text-base text-on-sel transition-transform active:scale-95 disabled:opacity-40"
             >
               {t(text.go)} <ArrowRight size={15} className="rtl:rotate-180" />
             </button>

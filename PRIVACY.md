@@ -16,7 +16,7 @@ MUSICH — программа, которую каждый ставит себе
 
 На сервере: аккаунт (логин, имя, фото, пароль — только в виде хэша), музыка и обложки, лайки, плейлисты, история прослушиваний, настройки и список твоих устройств (название, модель, когда были на связи).
 
-На телефоне и ПК: своя копия библиотеки и скачанные треки, чтобы слушать без сети. Без сервера всё хранится только на устройстве.
+На телефоне и ПК: своя копия библиотеки и скачанные треки, чтобы слушать без сети. В Mesh подключённые устройства могут напрямую обмениваться списками треков, правками, историей и файлами в локальной сети, даже без сервера.
 
 ### Что видит владелец сервера
 
@@ -26,13 +26,13 @@ MUSICH — программа, которую каждый ставит себе
 
 ### Что уходит за пределы сервера
 
-Только то, что ты включил сам:
+При поиске обложки, тегов или текста MUSICH передаёт название трека или альбома и имя исполнителя в MusicBrainz, iTunes или LRCLIB. Сам аудиофайл для поиска не отправляется.
 
 - Интеграции (Spotify, YouTube Music, VK и другие) — сервер от твоего имени забирает списки треков. Ключи и токены хранятся на твоём сервере.
 - Telegram — сервер входит в твой аккаунт как ещё одно устройство и хранит этот вход у себя. Он нужен только чтобы забрать музыку из профиля; «Отключить» завершает его и в Telegram.
 - Скробблинг (Last.fm, ListenBrainz) — сервер отправляет туда, что и когда ты слушал.
 - Картинка по ссылке загружается с сайта, который ты указал.
-- Раз в сутки сервер спрашивает у GitHub номер последней версии MUSICH. О тебе и сервере ничего не передаётся; проверку можно выключить.
+- Раз в сутки сервер спрашивает у GitHub номер последней версии MUSICH. GitHub видит IP-адрес запроса. Проверку можно выключить.
 - «Поддержать» открывает страницу доната в браузере. MUSICH туда ничего не передаёт.
 
 Что эти сервисы делают с данными — в их собственных правилах.
@@ -78,7 +78,7 @@ MUSICH is software that everyone installs for themselves. Your data is kept by t
 
 On the server: your account (login, name, photo, password — only as a hash), music and covers, likes, playlists, listening history, settings and the list of your devices (name, model, when they were last online).
 
-On the phone and PC: their own copy of the library and downloaded tracks, to listen offline. Without a server everything stays on the device only.
+On the phone and PC: their own copy of the library and downloaded tracks, to listen offline. Paired Mesh devices can share track lists, edits, listening history and files directly over the local network, even without a server.
 
 ### What the server owner sees
 
@@ -88,13 +88,13 @@ A shared playlist is visible only to the people it was shared with.
 
 ### What leaves the server
 
-Only what you turn on yourself:
+When you search for artwork, tags or lyrics, MUSICH sends the track or album title and artist name to MusicBrainz, iTunes or LRCLIB. The search does not upload your audio file.
 
 - Integrations (Spotify, YouTube Music, VK and others) — the server fetches your track lists on your behalf. Keys and tokens are stored on your server.
 - Telegram — the server signs in to your account as one more device and keeps that session. It is used only to fetch the music from your profile; “Disconnect” ends it in Telegram too.
 - Scrobbling (Last.fm, ListenBrainz) — the server sends what you listened to and when.
 - A picture from a link is loaded from the site you entered.
-- Once a day the server asks GitHub for the latest MUSICH version number. Nothing about you or the server is sent; you can turn this off.
+- Once a day the server asks GitHub for the latest MUSICH version number. GitHub sees the IP address of the request. You can turn this off.
 - “Support” opens a donation page in your browser. MUSICH sends nothing there.
 
 What those services do with data is covered by their own policies.

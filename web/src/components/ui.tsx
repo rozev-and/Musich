@@ -2,6 +2,8 @@ import { useRef, type ReactNode, useState } from 'react'
 import { t } from '../i18n'
 import { hue } from '../lib/format'
 import type { TrackStatus } from '../types'
+import { PlayerRail } from './PlayerRail'
+import type { PlayerLook } from '../lib/playerLook'
 import { useThumb } from '../lib/thumbs'
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
@@ -56,10 +58,12 @@ export function DotLine({ value, size = 4, className }: { value: number; size?: 
 
 /** Сплошная полоса перемотки / громкости. Клик или драг меняет значение */
 export function Seek({
+  variant,
   value,
   onChange,
   className,
 }: {
+  variant?: PlayerLook['rail']
   value: number // 0..1
   onChange: (v: number) => void
   className?: string
@@ -83,9 +87,7 @@ export function Seek({
       }}
       onPointerMove={(e) => e.buttons === 1 && seekAt(e.clientX)}
     >
-      <div className="h-[3px] w-full overflow-hidden rounded-full bg-dot-off">
-        <div className="h-full bg-fg" style={{ width: pct }} />
-      </div>
+      <PlayerRail variant={variant} pct={pct} />
       <span
         className="absolute h-3 w-3 -translate-x-1/2 rounded-full bg-fg transition-transform group-hover:scale-125"
         style={{ left: pct }}
@@ -173,10 +175,11 @@ export function StatusMark({
 }
 
 /** Тумблер-пилюля как в Nothing OS */
-export function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
+export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
     <button
       role="switch"
+      aria-label={label}
       aria-checked={on}
       onClick={() => onChange(!on)}
       className={cx(
@@ -210,6 +213,7 @@ export function IconBtn({
   return (
     <button
       title={title}
+      data-sheet-close={title === t('common.close') || title === t('common.back') ? '' : undefined}
       aria-label={title}
       onClick={onClick}
       className={cx(
@@ -225,21 +229,21 @@ export function IconBtn({
 
 /** Крупные цифры точечным шрифтом */
 export function DotNum({ children, className }: { children: ReactNode; className?: string }) {
-  return <span className={cx('font-dot font-bold leading-none tracking-tight', className)}>{children}</span>
+  return <span className={cx('font-number font-bold leading-none tracking-tight', className)}>{children}</span>
 }
 
 /** Эквалайзер-анимация для играющего трека */
 export function Eq({ playing }: { playing: boolean }) {
   return (
-    <span className="inline-flex h-3.5 items-end gap-[2px]">
+    <span className="track-eq inline-flex h-4 items-end gap-[3px]">
       {[0, 1, 2].map((i) => (
         <span
           key={i}
-          className="w-[3px] origin-bottom rounded-full bg-red"
+          className="w-[3px] origin-bottom rounded-full bg-current"
           style={{
             height: '100%',
-            animation: playing ? `eq ${0.7 + i * 0.2}s ease-in-out ${i * 0.1}s infinite` : 'none',
-            transform: playing ? undefined : 'scaleY(.35)',
+            animation: `eq ${0.72 + i * 0.19}s ease-in-out -${[0.15, 0.46, 0.76][i]}s infinite`,
+            animationPlayState: playing ? 'running' : 'paused',
           }}
         />
       ))}

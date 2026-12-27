@@ -30,11 +30,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // свой плагин: поиск сервера MUSICH в домашней сети
+        registerPlugin(ExportPlugin.class);
         registerPlugin(DiscoveryPlugin.class);
+        registerPlugin(MeshPlugin.class);
         // своя шторка «что играет» (NowPlayingService)
         registerPlugin(NowPlayingPlugin.class);
         // где хранить музыку: папка приложения, общая «Музыка/MUSICH» или своя папка
         registerPlugin(MusicStorePlugin.class);
+        registerPlugin(CoverGalleryPlugin.class);
         super.onCreate(savedInstanceState);
         // крупный шрифт системы WebView применяет только к тексту — вёрстка разъезжается; масштаб — в настройках MUSICH
         getBridge().getWebView().getSettings().setTextZoom(100);
